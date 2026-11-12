@@ -14496,6 +14496,23 @@ input.tm-pl-cell--stat {
   font-size: 14px;
 }
 .tm-bracket-col-title--third { color: #e67e22; }
+.tm-bracket-col-title-text--editable { cursor: text; border-bottom: 1px dashed transparent; }
+.tm-bracket-col-title-text--editable:hover { border-bottom-color: var(--text-muted); }
+.tm-bracket-col-title-input {
+  font: inherit;
+  font-size: 13px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.4px;
+  text-align: center;
+  background: var(--bg-1);
+  border: 1px solid var(--accent);
+  border-radius: 3px;
+  color: var(--text-primary);
+  width: 100%;
+  max-width: 180px;
+  padding: 1px 4px;
+}
 .tm-bracket-pens {
   font-size: 9px;
   font-weight: 800;

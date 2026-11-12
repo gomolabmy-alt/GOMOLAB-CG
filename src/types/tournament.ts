@@ -148,6 +148,15 @@ export interface Tournament {
    *  each fixture's own venue (see src/utils/matchNumber.ts). Empty/
    *  undefined turns the whole match-number feature off. */
   matchNumberPrefix?: string;
+  /** Bracket tab display preference — when true, every tiered knockout
+   *  stage's column title shows the PLACEMENT RANGE it actually decides
+   *  (e.g. "9th-12th Placing") instead of the tier name ("Bowl"). Computed
+   *  fresh each render from each tier's own entrant count and depth (see
+   *  computeRankingTitles in TournamentManager.tsx) — purely a DISPLAY
+   *  toggle, never touches `round`/`group`/`tier` on the underlying
+   *  fixtures, so flipping it is instant and risk-free. Off (tier names)
+   *  by default, matching every tournament generated before this existed. */
+  bracketRankingTitles?: boolean;
   /** How the next team is picked from the current pot — 'random' (default)
    *  picks blindly; 'manual' lets the operator click a specific team chip in
    *  the current pot to draw it (e.g. a physical ball was already pulled by

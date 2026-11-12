@@ -33,7 +33,7 @@ import { autoLinkedWidget } from '../lib/autoLink';
 import {
   generateRoundRobin, generateDoubleRoundRobin, generateKnockout, generateKnockoutFromSlots,
   buildGroupKnockoutSlots, buildKnockoutSlotCandidates, buildWinnerRunnerUpSlots, buildTieredKnockout, buildRankedPlacementKnockout, tierRank, offsetRounds, shuffle,
-  ensureTopTeamHomeEarly, isPlacementRoundLabel, placementRoundRange,
+  ensureTopTeamHomeEarly, isPlacementRoundLabel, placementRoundRange, ordinal,
   PLACEHOLDER_COLOR, type ScheduleTeamRef, type GeneratedFixture,
 } from '../lib/scheduleGen';
 import { useTeamDbStore, type SavedTeam } from '../stores/teamDbStore';
@@ -1957,6 +1957,37 @@ const SCHEDULE_FORMAT_LABELS: Record<ScheduleFormat, string> = {
 // Semifinal 1", "1st Group A") since real names aren't known until earlier
 // rounds/groups are completed — the operator swaps those in via the normal
 // team picker as results come in.
+// Which round a "Groups + Knockout" bracket starts at is really just a
+// restatement of "Teams advancing per group" (2 advancing = starts at the
+// Final, 4 = Semifinal, 8 = Quarterfinal, …) — same knockoutRoundName
+// mapping scheduleGen.ts's own bracket builder already uses internally.
+// Surfaced here as a labeled round picker (clearer than a bare number) with
+// a Custom fallback for anything that doesn't land on a clean bracket size.
+const KNOCKOUT_ROUND_PRESETS: { value: string; label: string; count: number }[] = [
+  { value: 'final', label: 'Final only', count: 2 },
+  { value: 'semifinal', label: 'Semifinal', count: 4 },
+  { value: 'quarterfinal', label: 'Quarterfinal', count: 8 },
+  { value: 'r16', label: 'Round of 16', count: 16 },
+];
+function knockoutRoundPresetFor(count: number): string {
+  return KNOCKOUT_ROUND_PRESETS.find(p => p.count === count)?.value ?? 'custom';
+}
+function KnockoutRoundPicker({ value, onChange }: { value: number; onChange: (count: number) => void }) {
+  const preset = knockoutRoundPresetFor(value);
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+      <CardSelect value={preset} columns={3}
+        onChange={(v: string) => { const p = KNOCKOUT_ROUND_PRESETS.find(x => x.value === v); if (p) onChange(p.count); }}
+        options={[...KNOCKOUT_ROUND_PRESETS.map(p => ({ value: p.value, label: p.label, sub: `${p.count} teams advance` })),
+          { value: 'custom', label: 'Custom', sub: 'Any other number' }]} />
+      {preset === 'custom' && (
+        <input className="tm-input" style={{ width: 90 }} type="number" min={1} value={value}
+          onChange={e => onChange(Math.max(1, parseInt(e.target.value, 10) || 1))} />
+      )}
+    </div>
+  );
+}
+
 function GenerateScheduleModal({ tournament, scopedTeams, onClose, onGenerate }: {
   tournament: Tournament;
   scopedTeams: SavedTeam[];
@@ -2172,7 +2203,26 @@ function GenerateScheduleModal({ tournament, scopedTeams, onClose, onGenerate }:
         } else {
           slots = buildGroupKnockoutSlots(pools, effectiveAdvanceCount);
         }
-        fixtures = fixtures.concat(offsetRounds(generateKnockoutFromSlots(slots, thirdPlacePlayoff), maxRoundIdx + 1));
+        // A single group has no clash-avoidance concern at all (trivially,
+        // every candidate is from the SAME pool) — buildGroupKnockoutSlots'
+        // own clash-avoidance branch never even applies here (it requires
+        // >= 2 pools), so `slots` is just the plain rank-major candidate
+        // list (1st, 2nd, 3rd, 4th, …) in manual-seeding order too whenever
+        // the operator hasn't deliberately reordered it. Feeding that
+        // straight into generateKnockoutFromSlots pairs ADJACENT ranks
+        // (1st v 2nd, 3rd v 4th) — eliminating the top two seeds against
+        // EACH OTHER in the very first round — instead of the standard
+        // seeded pairing (1st v 4th, 2nd v 3rd) where the top seeds can
+        // only meet in the Final. generateKnockout applies that standard
+        // seeding automatically, so for a single group (and only when the
+        // operator hasn't manually drawn their own order) it's used
+        // instead — matching how a real single-pool knockout stage is
+        // actually seeded.
+        const useSeededKnockout = pools.length === 1 && !(knockoutSeeding === 'manual' && category !== ALL_CATEGORIES);
+        fixtures = fixtures.concat(offsetRounds(
+          useSeededKnockout ? generateKnockout(slots, thirdPlacePlayoff) : generateKnockoutFromSlots(slots, thirdPlacePlayoff),
+          maxRoundIdx + 1,
+        ));
       }
     } else if (format === 'groups-tiered') {
       if (groupsInScope.length === 0) {
@@ -2225,8 +2275,14 @@ function GenerateScheduleModal({ tournament, scopedTeams, onClose, onGenerate }:
       // Plate"/"Final Cup" rather than an ambiguous plain "Final" — except
       // a placement-ladder round ("9th-12th Placing") is already fully
       // self-descriptive, so appending its own tier (identical text) would
-      // just duplicate it.
-      round: f.tier && !isPlacementRoundLabel(f.tier) ? `${f.round} ${f.tier}` : f.round,
+      // just duplicate it. Same reasoning applies when `round` ITSELF is
+      // already a placement label even though `tier` is still a plain tier
+      // name (e.g. buildTieredKnockout's 2-tier Cup/Plate case relabels
+      // just Plate's own Final/3rd-Place-Playoff to "5th-6th Placing" while
+      // Plate's Semifinal keeps the plain tier name) — appending "Plate" to
+      // an already-self-descriptive "5th-6th Placing" would read as "5th-6th
+      // Placing Plate", not a real improvement.
+      round: f.tier && !isPlacementRoundLabel(f.tier) && !isPlacementRoundLabel(f.round) ? `${f.round} ${f.tier}` : f.round,
       fixtureCategory: cat,
     }));
 
@@ -2362,23 +2418,21 @@ function GenerateScheduleModal({ tournament, scopedTeams, onClose, onGenerate }:
 
         {format === 'groups-knockout' && (
           <>
-            <label className="tm-gen-label">Teams advancing per group to knockout stage</label>
+            <label className="tm-gen-label">Knockout starts at</label>
             {category === ALL_CATEGORIES && orderedCategories.length > 1 ? (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
                 {orderedCategories.map(c => (
-                  <div key={c} style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                    <span style={{ flex: 1 }}>{c}</span>
-                    <input className="tm-input" style={{ width: 70 }} type="number" min={1}
-                      value={advanceCountByCategory[c] ?? advanceCount}
-                      onChange={e => setAdvanceCountByCategory(prev => ({ ...prev, [c]: Math.max(1, parseInt(e.target.value, 10) || 1) }))} />
+                  <div key={c} style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                    <span>{c}</span>
+                    <KnockoutRoundPicker value={advanceCountByCategory[c] ?? advanceCount}
+                      onChange={v => setAdvanceCountByCategory(prev => ({ ...prev, [c]: v }))} />
                   </div>
                 ))}
               </div>
             ) : (
-              <input className="tm-input" type="number" min={1}
+              <KnockoutRoundPicker
                 value={categories.length > 0 && category !== ALL_CATEGORIES ? (advanceCountByCategory[category] ?? advanceCount) : advanceCount}
-                onChange={e => {
-                  const v = Math.max(1, parseInt(e.target.value, 10) || 1);
+                onChange={v => {
                   if (categories.length > 0 && category !== ALL_CATEGORIES) setAdvanceCountByCategory(prev => ({ ...prev, [category]: v }));
                   else setAdvanceCount(v);
                 }} />
@@ -2829,6 +2883,117 @@ function TierMismatchBanner({ mismatches, matchNumbers, onFix }: {
         })}>
           Fix all {fixableCount} auto-resolvable
         </button>
+      )}
+    </div>
+  );
+}
+
+export interface BracketFlowGap {
+  tier?: string;
+  largerStage: string;
+  smallerStage: string;
+  missingStageName: string;
+}
+export interface BracketBrokenRef {
+  matchId: string;
+  side: 'A' | 'B';
+  text: string;
+}
+
+// Checks that a knockout bracket's rounds actually connect all the way
+// through to the Final — a stage missing from the middle (e.g. Quarterfinal
+// and Final both exist but Semifinal doesn't, most often from deleting a
+// round via the Schedule tab's own bulk-select delete, which — unlike the
+// Bracket tab's own per-round delete button — has no idea it needs to clean
+// anything up) leaves the Final referencing a round that no longer exists,
+// silently never resolving. Two independent checks: a GAP is a hole in the
+// expected size-halving chain (Quarterfinal=8 → Semifinal=4 → Final=2,
+// skipping a size means a round's missing); a BROKEN REFERENCE is any
+// "Winner of X"/"Loser of X" text that doesn't match any current match's
+// own round label, whether or not the stage-size chain itself looks
+// consistent (catches a relabeled/mismatched reference a pure size check
+// wouldn't). Grouped per TIER (Cup/Plate/Bowl/Shield each have their own
+// independent chain) and per CATEGORY implicitly (via `matches` already
+// being category-scoped by the caller). Placement-ladder stages ("9th-12th
+// Placing") are excluded from the gap chain entirely — they're siblings
+// fed by a shared round, not a strict doubling sequence, so comparing their
+// sizes against a neighboring stage would misfire.
+function findBracketFlowIssues(matches: ScheduledMatch[]): { gaps: BracketFlowGap[]; brokenRefs: BracketBrokenRef[] } {
+  const byTierThenStage = new Map<string, Map<string, ScheduledMatch[]>>();
+  const allLabels = new Set<string>();
+  for (const m of matches) {
+    allLabels.add(bareStageLabel(m));
+    const stage = extractKnockoutStage(m);
+    if (!stage) continue;
+    const t = m.tier ?? '';
+    if (!byTierThenStage.has(t)) byTierThenStage.set(t, new Map());
+    const inner = byTierThenStage.get(t)!;
+    if (!inner.has(stage)) inner.set(stage, []);
+    inner.get(stage)!.push(m);
+  }
+
+  const gaps: BracketFlowGap[] = [];
+  for (const [tier, stageMap] of byTierThenStage) {
+    const sorted = Array.from(stageMap.entries())
+      .filter(([s]) => !isPlacementRoundLabel(s))
+      .sort((a, b) => knockoutStageSize(b[0]) - knockoutStageSize(a[0]));
+    for (let i = 0; i < sorted.length - 1; i++) {
+      const sizeA = knockoutStageSize(sorted[i][0]);
+      const sizeB = knockoutStageSize(sorted[i + 1][0]);
+      if (sizeA / 2 !== sizeB) {
+        gaps.push({ tier: tier || undefined, largerStage: sorted[i][0], smallerStage: sorted[i + 1][0], missingStageName: knockoutStageNameForSize(sizeA / 2) });
+      }
+    }
+  }
+
+  const brokenRefs: BracketBrokenRef[] = [];
+  const refRe = /^(?:Winner|Loser) of (.+)$/;
+  for (const m of matches) {
+    for (const [side, name] of [['A', m.teamAName], ['B', m.teamBName]] as const) {
+      if (!name) continue;
+      const refMatch = refRe.exec(name);
+      if (refMatch && !allLabels.has(refMatch[1])) brokenRefs.push({ matchId: m.id, side, text: name });
+    }
+  }
+
+  return { gaps, brokenRefs };
+}
+
+function BracketFlowBanner({ gaps, brokenRefs, matchNumbers, allMatches, onCreateMissingRound }: {
+  gaps: BracketFlowGap[];
+  brokenRefs: BracketBrokenRef[];
+  matchNumbers: Map<string, string>;
+  allMatches: ScheduledMatch[];
+  onCreateMissingRound: (gap: BracketFlowGap) => void;
+}) {
+  if (gaps.length === 0 && brokenRefs.length === 0) return null;
+  const byId = new Map(allMatches.map(m => [m.id, m]));
+  return (
+    <div className="tm-gen-warn" style={{ marginBottom: 12 }}>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 4, fontWeight: 600 }}>
+        <AlertTriangle size={14} strokeWidth={2} /> Knockout flow doesn't connect all the way through
+      </div>
+      {gaps.map((g, i) => (
+        <div key={i} style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 11, margin: '4px 0' }}>
+          <span>
+            {g.tier ? `${g.tier}: ` : ''}{g.missingStageName} is missing between {g.largerStage} and {g.smallerStage} — {g.smallerStage} can never resolve without it.
+          </span>
+          <button className="tm-io-btn tm-io-btn--ok" style={{ flexShrink: 0 }} onClick={() => onCreateMissingRound(g)}>
+            Create {g.missingStageName}
+          </button>
+        </div>
+      ))}
+      {brokenRefs.length > 0 && (
+        <div style={{ fontSize: 11, margin: '4px 0' }}>
+          {brokenRefs.length} slot{brokenRefs.length !== 1 ? 's' : ''} reference{brokenRefs.length === 1 ? 's' : ''} a round that no longer exists — fix from the Schedule tab:
+          <ul style={{ margin: '2px 0 0', paddingLeft: 18 }}>
+            {brokenRefs.map((b, i) => {
+              const m = byId.get(b.matchId);
+              const num = matchNumbers.get(b.matchId);
+              return <li key={i}>{num ? `${num} — ` : ''}{m?.round ?? b.matchId} ({b.side === 'A' ? 'Team A' : 'Team B'}): "{b.text}"</li>;
+            })}
+          </ul>
+        </div>
       )}
     </div>
   );
@@ -5179,6 +5344,64 @@ export function StandingsTable({ title, rows, onTeamClick, sport }: { title: str
   );
 }
 
+// Lets the operator pick WHICH group ranks enter a Bracket-tab "+ Add
+// Earlier Round" retrofit (see BracketPanel.addRoundBefore) instead of
+// leaving every slot a plain "TBD" the operator would otherwise have to go
+// type real team names into by hand. Deliberately a flat, UNORDERED list —
+// the operator only picks WHO's entering, not who plays who; the actual
+// pairing is auto-arranged by standard bracket seeding (see
+// standardSeedOrder) once "Create Round" is pressed, the same way the main
+// generator already seeds a single group's knockout stage (1st vs 4th, 2nd
+// vs 3rd, …) rather than pairing adjacent picks against each other. Each
+// picked label (e.g. "3rd Pool E") is stored as plain placeholder text —
+// NOT knockoutManualFill — so it auto-resolves to the real team the SAME way
+// a normal Round 1 slot already does, the moment that group's standings
+// decide it (see tournamentAutoAdvance.ts). Already-picked labels are
+// excluded from every OTHER slot's own options so the same team can't
+// accidentally end up assigned twice.
+function AddEarlierRoundModal({ newStageName, slotCount, candidates, onCreate, onClose }: {
+  newStageName: string;
+  slotCount: number;
+  candidates: string[];
+  onCreate: (labels: string[]) => void;
+  onClose: () => void;
+}) {
+  const [labels, setLabels] = useState<string[]>(() => Array(slotCount).fill(''));
+  const setLabel = (idx: number, v: string) => setLabels(prev => { const next = [...prev]; next[idx] = v; return next; });
+  const allFilled = labels.every(l => !!l);
+  return (
+    <div className="tm-gen-backdrop" onClick={onClose}>
+      <div className="tm-team-info-modal" onClick={e => e.stopPropagation()} style={{ maxWidth: 420 }}>
+        <div className="tm-team-info-header">
+          <div className="tm-team-info-heading">
+            <div className="tm-team-info-name">Add {newStageName} Round</div>
+          </div>
+          <button className="tm-io-btn" onClick={onClose} style={{ marginLeft: 'auto' }}>Close</button>
+        </div>
+        <p className="app-settings-hint" style={{ margin: '0 0 10px' }}>
+          Pick which {slotCount} ranks are entering — who plays who is auto-arranged by standard bracket seeding (top ranks kept apart until as late as possible), same as the main generator. Each one auto-fills with the real team once that group's standings decide it.
+        </p>
+        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
+          {Array.from({ length: slotCount }, (_, idx) => {
+            const used = new Set(labels.filter((l, j) => l && j !== idx));
+            return (
+              <select key={idx} className="tm-input"
+                value={labels[idx]} onChange={e => setLabel(idx, e.target.value)}>
+                <option value="">— Pick rank —</option>
+                {candidates.filter(c => c === labels[idx] || !used.has(c)).map(c => <option key={c} value={c}>{c}</option>)}
+              </select>
+            );
+          })}
+        </div>
+        <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 14 }}>
+          <button className="tm-io-btn" onClick={onClose}>Cancel</button>
+          <button className="tm-io-btn tm-io-btn--ok" disabled={!allFilled} onClick={() => onCreate(labels)}>Create Round</button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 // Read-only "everything about this team in this tournament" popup — opened
 // by clicking a team name in Standings or the Bracket. Resolves the clicked
 // display name back to a real SavedTeam (fails silently for a knockout
@@ -5424,6 +5647,44 @@ export function knockoutStageSize(stage: string): number {
   if (p) return p.hi - p.lo + 1;
   return Number.MAX_SAFE_INTEGER;
 }
+// A genuine bracket-tree stage always has a power-of-2 size (every round
+// halves the one before it). A standalone mini round-robin used to decide
+// a tie for placement (e.g. "13th-15th Placing" among 3 teams) can share
+// the same "Nth-Mth Placing" text a real placement-ladder stage uses, but
+// its size won't be a power of 2 — see BracketView's own identical check,
+// which is what actually keeps one from corrupting the bracket tree's
+// connector-line/column math.
+export function isPow2Stage(n: number): boolean {
+  return n > 0 && (n & (n - 1)) === 0;
+}
+// Inverse of knockoutStageSize — same mapping scheduleGen.ts's own internal
+// knockoutRoundName uses, duplicated here (not exported from there) since
+// this is purely a display-naming concern for the Bracket tab's "Add
+// Earlier Round" retrofit (see BracketPanel.addRoundBefore below).
+function knockoutStageNameForSize(teamsInRound: number): string {
+  if (teamsInRound === 2) return 'Final';
+  if (teamsInRound === 4) return 'Semifinal';
+  if (teamsInRound === 8) return 'Quarterfinal';
+  return `Round of ${teamsInRound}`;
+}
+// Standard bracket seeding order (e.g. size 8 → 1,8,4,5,2,7,3,6, so seed 1
+// and seed 2 can only ever meet in the Final) — same algorithm
+// scheduleGen.ts's own internal standardSeedOrder uses (not exported from
+// there), duplicated here for the Bracket tab's "Add Earlier Round" picker:
+// once the operator picks WHICH ranks are entering the new round (in any
+// order), this decides who actually plays who, same as generateKnockout
+// already does for the main generator — the operator shouldn't have to
+// manually work out bracket seeding by hand.
+function standardSeedOrder(size: number): number[] {
+  let seeds = [1, 2];
+  while (seeds.length < size) {
+    const n = seeds.length * 2;
+    const next: number[] = [];
+    for (const s of seeds) next.push(s, n + 1 - s);
+    seeds = next;
+  }
+  return seeds;
+}
 function isKnockoutStage(group?: string): boolean {
   return !!group && (group === 'Final' || group === 'Semifinal' || group === 'Quarterfinal' || /^Round of \d+$/.test(group) || isPlacementRoundLabel(group));
 }
@@ -5457,6 +5718,63 @@ export function bareStageLabel(m: ScheduledMatch): string {
   return round;
 }
 
+// Powers the Bracket tab's "ranking numbers instead of tier names" display
+// toggle (Tournament.bracketRankingTitles) — computes, for every match in a
+// tiered knockout (Cup/Plate/Bowl/Shield…), the actual PLACEMENT RANGE that
+// tier/stage decides (e.g. "9th-12th Placing" for a Bowl Semifinal), purely
+// from the matches already on hand — no new data, no regeneration, so
+// flipping the toggle is instant and can never leave stale text behind.
+//
+// Each tier's own entrant count is read straight off its largest/earliest
+// stage's size (knockoutStageSize) — a shared paired-QF (tier like
+// "Cup/Plate") is excluded entirely from this (its own column keeps the
+// combined tier name; it spans BOTH child tiers' ranges at once, so there's
+// no single clean range to show there). Tiers are then laid out back to
+// back in tierRank order: Cup gets places 1..N, Plate gets N+1..N+M, etc.
+// — matching the real-world convention confirmed against this tournament's
+// own published schedule (Bowl, tier 3, correctly lands on 9th-12th once
+// Cup(1-4) and Plate(5-8) are accounted for ahead of it).
+//
+// Only handles the shapes actually generated this session — an "entry"
+// stage (whatever stage isn't Final/3rd-Place) spanning the tier's whole
+// range, with Final taking the top half and a 3rd-Place match (if any)
+// taking the bottom half. A tier three or more rounds deep (not produced
+// by anything here today) would need a fuller recursive version — this
+// intentionally keeps it simple rather than guessing at an untested shape.
+function computeRankingTitles(matches: ScheduledMatch[]): Map<string, string> {
+  const rangeLabel = (lo: number, hi: number) => lo === hi ? `${ordinal(lo)} Place` : `${ordinal(lo)}-${ordinal(hi)} Placing`;
+
+  const tierBuckets = new Map<string, ScheduledMatch[]>();
+  for (const m of matches) {
+    if (m.tier?.includes('/')) continue; // shared paired-QF — no single tier owns it
+    const stage = extractKnockoutStage(m);
+    if (m.group !== '3rd Place' && (!stage || !isPow2Stage(knockoutStageSize(stage)))) continue;
+    const key = m.tier ?? '';
+    if (!tierBuckets.has(key)) tierBuckets.set(key, []);
+    tierBuckets.get(key)!.push(m);
+  }
+
+  const tierOrder = Array.from(tierBuckets.keys()).sort((a, b) => tierRank(a) - tierRank(b));
+  const out = new Map<string, string>();
+  let place = 1;
+  for (const tier of tierOrder) {
+    const tMatches = tierBuckets.get(tier)!;
+    const finalMatches = tMatches.filter(m => extractKnockoutStage(m) === 'Final');
+    const thirdMatches = tMatches.filter(m => m.group === '3rd Place');
+    const entryMatches = tMatches.filter(m => m.group !== '3rd Place' && extractKnockoutStage(m) !== 'Final');
+    const entryStage = entryMatches[0] ? extractKnockoutStage(entryMatches[0]) : null;
+    const count = entryStage ? knockoutStageSize(entryStage) : 2;
+    const start = place;
+    const end = place + count - 1;
+    place += count;
+    for (const m of entryMatches) out.set(m.id, rangeLabel(start, end));
+    const mid = start + Math.floor((end - start) / 2);
+    for (const m of finalMatches) out.set(m.id, rangeLabel(start, mid));
+    for (const m of thirdMatches) out.set(m.id, rangeLabel(mid + 1, end));
+  }
+  return out;
+}
+
 // Bracket geometry — fixed sizes so connector lines can be computed exactly
 // rather than measured from the DOM. Each match's vertical center in round r
 // is the midpoint of the two matches feeding it in round r-1, so a
@@ -5486,7 +5804,8 @@ export function computeBracketCenters(stageCounts: number[]): number[][] {
 // (see GenerateScheduleModal) — which one to display is the shared Category
 // picker in the top TournamentScopeHeader bar, not a picker local to this tab.
 function BracketPanel({ tournament, activeCategory }: { tournament: Tournament; activeCategory: string }) {
-  const { matches: allMatches, addMatch, updateMatch } = useMatchScheduleStore();
+  const { matches: allMatches, addMatch, updateMatch, deleteMatch } = useMatchScheduleStore();
+  const { updateTournament } = useTournamentStore();
   const { results: allResults } = useMatchResultsStore();
   const { teams: allTeams } = useTeamDbStore();
   const categories = tournament.categories ?? [];
@@ -5518,15 +5837,40 @@ function BracketPanel({ tournament, activeCategory }: { tournament: Tournament; 
   const effectiveCategory = (m: ScheduledMatch): string | undefined =>
     m.category ?? (m.round?.includes(' · ') ? m.round.split(' · ')[0] : undefined);
 
+  // A genuine bracket-tree stage (knockout round OR a buildPlacementLadder
+  // placement range like "9th-12th Placing") always has a POWER-OF-2 size —
+  // every round in a binary tree halves the one before it. A standalone
+  // mini round-robin used to decide a 3-way tie for placement (e.g.
+  // "13th-15th Placing" among 3 teams, 3 matches, nobody eliminated — see
+  // Men Open's own real schedule) also happens to match the SAME "Nth-Mth
+  // Placing" text pattern, but its size (15-13+1 = 3) is NOT a power of 2,
+  // since it was never built by buildPlacementLadder — it's a
+  // self-contained round-robin, not a tree. BracketView itself (not this
+  // filter) is what separates the two now: real tree stages still drive
+  // its connector-line/column math, non-power-of-2 ones render in their
+  // own standalone section instead of being fed into that math (which
+  // used to corrupt the whole bracket's layout when they were).
   const categoryMatches = useMemo(
-    () => allMatches.filter(m =>
-      m.tournamentId === tournament.id &&
-      (categories.length === 0 || effectiveCategory(m) === category) &&
-      !!extractKnockoutStage(m)
-    ),
+    () => allMatches.filter(m => {
+      if (m.tournamentId !== tournament.id) return false;
+      if (categories.length > 0 && effectiveCategory(m) !== category) return false;
+      return !!extractKnockoutStage(m);
+    }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [allMatches, tournament.id, category, categories.length]
   );
+
+  // Same category scope as categoryMatches above, but WITHOUT excluding
+  // group==='3rd Place' matches (those never pass extractKnockoutStage, so
+  // categoryMatches itself never contains them) — computeRankingTitles
+  // needs them to correctly split a tier's bottom half into its own
+  // placement range.
+  const categoryMatchesForRanking = useMemo(
+    () => allMatches.filter(m => m.tournamentId === tournament.id && (categories.length === 0 || effectiveCategory(m) === category)),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [allMatches, tournament.id, category, categories.length]
+  );
+  const rankingTitles = useMemo(() => computeRankingTitles(categoryMatchesForRanking), [categoryMatchesForRanking]);
 
   // Tier is local to this tab (unlike category, which every tab shares via
   // the top TournamentScopeHeader bar) — it's meaningless to Players/
@@ -5548,7 +5892,16 @@ function BracketPanel({ tournament, activeCategory }: { tournament: Tournament; 
 
   const matches = useMemo(
     () => tiers.length > 0
-      ? categoryMatches.filter(m => m.tier === activeTier || (!!m.tier?.includes('/') && m.tier.split('/').includes(activeTier ?? '')))
+      ? categoryMatches.filter(m => {
+          // A standalone, non-power-of-2 placement stage (e.g. "13th-15th
+          // Placing" among 3 teams) doesn't belong to any one tier — it's
+          // for whoever didn't qualify for Cup/Plate/Bowl/Shield at all —
+          // so it stays visible no matter which tier tab is active,
+          // instead of only ever showing under one arbitrary tab (or none).
+          const stage = extractKnockoutStage(m);
+          if (stage && !isPow2Stage(knockoutStageSize(stage))) return true;
+          return m.tier === activeTier || (!!m.tier?.includes('/') && m.tier.split('/').includes(activeTier ?? ''));
+        })
       : categoryMatches,
     [categoryMatches, tiers.length, activeTier]
   );
@@ -5598,9 +5951,199 @@ function BracketPanel({ tournament, activeCategory }: { tournament: Tournament; 
     });
   };
 
+  // Counterpart to addThirdPlacePlayoff above — deletes the current tier's
+  // 3rd Place match outright. Previously there was no way to get rid of one
+  // once "Play 3rd/4th place" had been turned on and the fixture created
+  // (enabling it generates the match; there was never a matching "disable"
+  // action), short of hunting it down by hand in the Schedule tab.
+  const removeThirdPlacePlayoff = () => {
+    if (thirdPlaceMatch) deleteMatch(thirdPlaceMatch.id);
+  };
+
+  // Every real group/pool rank available to this category, regardless of
+  // whether the main generator already used it (e.g. a 5-team single pool's
+  // "5th Pool E" never gets offered by the normal advanceCount-based
+  // generator, but is still a perfectly valid entrant for a manually
+  // retro-fitted earlier round) — powers AddEarlierRoundModal's per-slot
+  // rank picker below.
+  const categoryPools = useMemo(() => {
+    const groups = normalizeGroups(tournament.groups).filter(g => categories.length === 0 || !g.category || g.category === category);
+    return groups
+      .map(g => ({
+        name: g.name,
+        size: allTeams.filter(t => t.tournamentId === tournament.id && t.group === g.name && (categories.length === 0 || t.category === category)).length,
+      }))
+      .filter(p => p.size > 0);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tournament.groups, tournament.id, allTeams, category, categories.length]);
+  const rankCandidates = useMemo(() => {
+    const maxSize = categoryPools.length ? Math.max(...categoryPools.map(p => p.size)) : 0;
+    return maxSize > 0 ? buildKnockoutSlotCandidates(categoryPools, maxSize).map(c => c.name) : [];
+  }, [categoryPools]);
+
+  // Inserts a new round BEFORE today's first/earliest stage (e.g. a
+  // Quarterfinal before an existing Semifinal) — for when the generator was
+  // run with too few teams advancing and the operator wants to extend the
+  // bracket one round earlier, without regenerating (and so without
+  // disturbing group-stage results or anything already scored). Every
+  // existing SLOT in that earliest stage (2 per match) gets its own new
+  // feeder match, each with its own 2 team slots — opens
+  // AddEarlierRoundModal to let the operator pick which group rank fills
+  // each one (rather than leaving every slot a plain "TBD" to hand-edit
+  // later in the Schedule tab). The earliest stage's own team slots are
+  // converted to "Winner of {new round} N" placeholders, which the existing
+  // bracket auto-advance effect fills in once each new feeder match is
+  // decided — identical mechanism to any other round.
+  const [addRoundPrompt, setAddRoundPrompt] = useState<{ newStageName: string; earliestMatches: ScheduledMatch[] } | null>(null);
+  const addRoundBefore = () => {
+    if (matches.length === 0) return;
+    const bySize = [...matches].sort((a, b) => knockoutStageSize(extractKnockoutStage(b)!) - knockoutStageSize(extractKnockoutStage(a)!));
+    const earliestStage = extractKnockoutStage(bySize[0])!;
+    const earliestMatches = matches.filter(m => extractKnockoutStage(m) === earliestStage)
+      .sort((a, b) => bareStageLabel(a).localeCompare(bareStageLabel(b), undefined, { numeric: true }));
+    const newStageName = knockoutStageNameForSize(knockoutStageSize(earliestStage) * 2);
+    setAddRoundPrompt({ newStageName, earliestMatches });
+  };
+  const createRoundFromPrompt = (pickedLabels: string[]) => {
+    if (!addRoundPrompt) return;
+    const { newStageName, earliestMatches } = addRoundPrompt;
+    const refMatch = earliestMatches[0];
+    const today = new Date();
+    const todayStr = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;
+    // Auto-arrange: the operator only picked WHO's entering (any order) —
+    // sort by rank ascending, then apply standard bracket seeding so the
+    // actual pairing keeps top ranks apart until as late as possible,
+    // same reasoning as generateKnockout's own seeding fix for the main
+    // generator. Sequential pairing of the SEEDED list (not the raw pick
+    // order) is what naturally produces the correct bracket connectivity
+    // into the existing next round, same convention runBracket itself uses.
+    const rankOf = (label: string) => parseInt(/^(\d+)/.exec(label)?.[1] ?? '999', 10);
+    const sorted = [...pickedLabels].sort((a, b) => rankOf(a) - rankOf(b));
+    const seedOrder = standardSeedOrder(sorted.length);
+    const labels = seedOrder.map(seed => sorted[seed - 1]);
+    earliestMatches.forEach((m, mi) => {
+      const matchLabelA = `${newStageName} ${mi * 2 + 1}`;
+      const matchLabelB = `${newStageName} ${mi * 2 + 2}`;
+      const slots = labels.slice(mi * 4, mi * 4 + 4);
+      [[matchLabelA, slots[0], slots[1]], [matchLabelB, slots[2], slots[3]]].forEach(([label, slotA, slotB]) => {
+        addMatch({
+          tournamentId: tournament.id,
+          competition: tournament.name,
+          date: refMatch?.date ?? todayStr,
+          time: refMatch?.time,
+          round: activeTier ? `${label} ${activeTier}` : label,
+          category: categories.length > 0 ? category : undefined,
+          group: newStageName,
+          tier: activeTier,
+          teamAName: slotA, teamAColor: PLACEHOLDER_COLOR,
+          teamBName: slotB, teamBColor: PLACEHOLDER_COLOR,
+        });
+      });
+      updateMatch(m.id, {
+        teamAId: undefined, teamAName: `Winner of ${matchLabelA}`, teamAShortName: undefined, teamAColor: PLACEHOLDER_COLOR, teamALogo: undefined,
+        teamBId: undefined, teamBName: `Winner of ${matchLabelB}`, teamBShortName: undefined, teamBColor: PLACEHOLDER_COLOR, teamBLogo: undefined,
+      });
+    });
+    setAddRoundPrompt(null);
+  };
+
+  // Deletes every fixture in one whole stage at once (the Bracket tab's own
+  // per-column "×" button) — each deleteMatch call already pushes its own
+  // undo entry (see matchScheduleStore.deleteMatch), so this whole action
+  // undoes one match at a time from the Undo toast same as any other delete.
+  // Also auto-cleans up any LATER stage that fed off one of the matches just
+  // removed (e.g. deleting a Quarterfinal that fed a Semifinal's "Winner of
+  // Quarterfinal 1" slot) — those slots are reset back to blank/TBD rather
+  // than left showing a permanently-unresolvable "Winner of …" reference to
+  // a match that no longer exists.
+  const deleteRoundFixtures = (stageName: string) => {
+    const removed = matches.filter(x => extractKnockoutStage(x) === stageName || x.group === stageName);
+    const removedLabels = new Set(removed.map(x => bareStageLabel(x)));
+    for (const m of removed) deleteMatch(m.id);
+    for (const m of matches) {
+      if (removed.includes(m)) continue;
+      const patch: Partial<ScheduledMatch> = {};
+      if (removedLabels.has(m.teamAName.replace(/^Winner of |^Loser of /, ''))) {
+        Object.assign(patch, { teamAId: undefined, teamAName: 'TBD', teamAShortName: undefined, teamAColor: PLACEHOLDER_COLOR, teamALogo: undefined });
+      }
+      if (m.teamBName && removedLabels.has(m.teamBName.replace(/^Winner of |^Loser of /, ''))) {
+        Object.assign(patch, { teamBId: undefined, teamBName: 'TBD', teamBShortName: undefined, teamBColor: PLACEHOLDER_COLOR, teamBLogo: undefined });
+      }
+      if (Object.keys(patch).length > 0) updateMatch(m.id, patch);
+    }
+  };
+
+  // Cosmetic-only rename of a whole stage's displayed title (see
+  // ScheduledMatch.stageTitle's own doc comment) — applied to every match
+  // sharing that stage's `group` value at once (the same field every
+  // generator/retrofit here already tags a stage's matches with), scoped to
+  // THIS bracket's own `matches` (already category/tier-filtered) so
+  // renaming "Quarterfinal" here never touches another category's own
+  // same-named stage. Blank input clears the override back to the real name.
+  const renameStage = (stageName: string, newTitle: string) => {
+    for (const m of matches.filter(x => x.group === stageName)) {
+      updateMatch(m.id, { stageTitle: newTitle || undefined });
+    }
+  };
+
+  // See findBracketFlowIssues' own doc comment — scoped to THIS bracket's
+  // own `matches` (already category-filtered; tier grouping happens inside
+  // the check itself) so a gap in one category/tier's chain is never
+  // confused with an unrelated one elsewhere.
+  const flowIssues = useMemo(() => findBracketFlowIssues(matches), [matches]);
+
+  // Inserts the ONE missing round between two stages that are otherwise
+  // directly (and wrongly) adjacent in the schedule — e.g. Quarterfinal and
+  // Final both exist with no Semifinal between them. Each new match's own
+  // two entrants are "Winner of {a pair of the LARGER stage's own matches}"
+  // (reusing their real labels — those matches already exist and already
+  // resolve normally), and the SMALLER stage's existing matches get their
+  // team slots rewired to reference the new round instead of whatever
+  // broken/stale text they had — same "Winner of X" placeholder convention
+  // every other round here already uses, so the existing bracket
+  // auto-advance effect picks it up with no further plumbing. Mirrors
+  // addRoundBefore above closely, just connecting into an EXISTING larger
+  // stage's real winners instead of operator-picked group ranks, since
+  // there's already a real round providing them here.
+  const insertMissingStage = (gap: BracketFlowGap) => {
+    const largerMatches = matches.filter(m => extractKnockoutStage(m) === gap.largerStage && (m.tier ?? '') === (gap.tier ?? ''))
+      .sort((a, b) => bareStageLabel(a).localeCompare(bareStageLabel(b), undefined, { numeric: true }));
+    const smallerMatches = matches.filter(m => extractKnockoutStage(m) === gap.smallerStage && (m.tier ?? '') === (gap.tier ?? ''))
+      .sort((a, b) => bareStageLabel(a).localeCompare(bareStageLabel(b), undefined, { numeric: true }));
+    if (largerMatches.length < 2 || smallerMatches.length === 0) return;
+    const refMatch = smallerMatches[0];
+    const today = new Date();
+    const todayStr = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;
+    const missingCount = largerMatches.length / 2;
+    for (let mi = 0; mi < missingCount; mi++) {
+      const feederA = largerMatches[mi * 2];
+      const feederB = largerMatches[mi * 2 + 1];
+      const newLabel = `${gap.missingStageName} ${mi + 1}`;
+      addMatch({
+        tournamentId: tournament.id,
+        competition: tournament.name,
+        date: refMatch?.date ?? todayStr,
+        time: refMatch?.time,
+        round: gap.tier ? `${newLabel} ${gap.tier}` : newLabel,
+        category: categories.length > 0 ? category : undefined,
+        group: gap.missingStageName,
+        tier: gap.tier,
+        teamAName: feederA ? `Winner of ${bareStageLabel(feederA)}` : 'TBD', teamAColor: PLACEHOLDER_COLOR,
+        teamBName: feederB ? `Winner of ${bareStageLabel(feederB)}` : 'TBD', teamBColor: PLACEHOLDER_COLOR,
+      });
+      const targetSmaller = smallerMatches[Math.floor(mi / 2)];
+      if (!targetSmaller) continue;
+      const patch = mi % 2 === 0
+        ? { teamAId: undefined, teamAName: `Winner of ${newLabel}`, teamAShortName: undefined, teamAColor: PLACEHOLDER_COLOR, teamALogo: undefined }
+        : { teamBId: undefined, teamBName: `Winner of ${newLabel}`, teamBShortName: undefined, teamBColor: PLACEHOLDER_COLOR, teamBLogo: undefined };
+      updateMatch(targetSmaller.id, patch);
+    }
+  };
+
   return (
     <div className="tm-win-content" style={{ padding: 16, overflow: 'auto' }}>
       <TierMismatchBanner mismatches={tierMismatches} matchNumbers={matchNumbers} onFix={fixTierMismatch} />
+      <BracketFlowBanner gaps={flowIssues.gaps} brokenRefs={flowIssues.brokenRefs} matchNumbers={matchNumbers} allMatches={allMatches} onCreateMissingRound={insertMissingStage} />
       {tiers.length > 1 && (
         <div className="tm-scope-cat-bar" style={{ marginBottom: 12 }}>
           {tiers.map(t => (
@@ -5630,7 +6173,14 @@ function BracketPanel({ tournament, activeCategory }: { tournament: Tournament; 
           editable
           onSelectTeam={setSelectedTeamName}
           onAddThirdPlace={addThirdPlacePlayoff}
+          onRemoveThirdPlace={removeThirdPlacePlayoff}
           resolveGroupTeams={resolveGroupTeams}
+          onAddRoundBefore={addRoundBefore}
+          onDeleteRound={deleteRoundFixtures}
+          onRenameStage={renameStage}
+          rankingMode={tournament.bracketRankingTitles}
+          rankingTitles={rankingTitles}
+          onToggleRankingMode={() => updateTournament(tournament.id, { bracketRankingTitles: !tournament.bracketRankingTitles })}
         />
       )}
       {selectedTeamName && (
@@ -5639,6 +6189,15 @@ function BracketPanel({ tournament, activeCategory }: { tournament: Tournament; 
           teamName={selectedTeamName}
           category={categories.length > 0 ? category : undefined}
           onClose={() => setSelectedTeamName(null)}
+        />
+      )}
+      {addRoundPrompt && (
+        <AddEarlierRoundModal
+          newStageName={addRoundPrompt.newStageName}
+          slotCount={addRoundPrompt.earliestMatches.length * 4}
+          candidates={rankCandidates}
+          onCreate={createRoundFromPrompt}
+          onClose={() => setAddRoundPrompt(null)}
         />
       )}
     </div>

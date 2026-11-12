@@ -92,6 +92,16 @@ export interface ScheduledMatch {
    *  fixture that isn't a manual-pick slot. */
   teamAPlaceholder?: string;
   teamBPlaceholder?: string;
+  /** Cosmetic-only override for a knockout stage's displayed column title in
+   *  the Bracket tab (e.g. renaming "Quarterfinal" to "Qualifying Round") —
+   *  set on every match sharing that stage at once when the operator edits
+   *  the title (see BracketView's editable column header), NEVER on the
+   *  underlying `group`/`round` fields those matches already carry. Those
+   *  stay exactly what the bracket-tree logic (stage grouping, "Winner of
+   *  X" feeder-match text matching) actually keys off, so renaming a title
+   *  never risks breaking bracket connectivity — this is purely what's
+   *  shown, nothing structural. Unset falls back to the real stage name. */
+  stageTitle?: string;
 }
 
 // sortIndex is the real ordering — an explicit, manually-arrangeable

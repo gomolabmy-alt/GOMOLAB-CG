@@ -353,19 +353,28 @@ export function buildKnockoutSlotCandidates(pools: PoolInfo[], advanceCount: num
 
 /** Builds the placeholder entrant list for a Groups→Knockout stage, ordered
  *  as bracket slots directly (no reseeding) so group-mates meet as late as
- *  possible. Handles the common even-group-count case explicitly; falls back
- *  to buildKnockoutSlotCandidates' plain rank-major order for uncommon
- *  group-count/advance-count combos. */
+ *  possible. Handles the common even-group-count case explicitly (mirroring
+ *  rank r of one group against rank (advanceCount+1-r) of its paired group —
+ *  e.g. advanceCount 4: 1st-vs-4th, 2nd-vs-3rd, confirmed against a real
+ *  published tournament schedule using advanceCount 4 — advanceCount 2 is
+ *  just the same mirroring with only one rank-pair, (1,2), which is what
+ *  this handled before advanceCount > 2 was supported); falls back to
+ *  buildKnockoutSlotCandidates' plain rank-major order for uncommon
+ *  group-count/advance-count combos (odd advanceCount has no clean mirror
+ *  partner for its middle rank). */
 export function buildGroupKnockoutSlots(pools: PoolInfo[], advanceCount: number): ScheduleTeamRef[] {
-  if (advanceCount === 2 && pools.length % 2 === 0 && pools.length >= 2 && pools.every(p => p.size >= advanceCount)) {
+  if (advanceCount % 2 === 0 && advanceCount >= 2 && pools.length % 2 === 0 && pools.length >= 2 && pools.every(p => p.size >= advanceCount)) {
     const half = pools.length / 2;
     const firstHalf: ScheduleTeamRef[] = [];
     const secondHalf: ScheduleTeamRef[] = [];
     for (let i = 0; i < half; i++) {
       const gA = pools[i].name;
       const gB = pools[pools.length - 1 - i].name;
-      firstHalf.push(placeholder(`1st ${gA}`), placeholder(`2nd ${gB}`));
-      secondHalf.push(placeholder(`1st ${gB}`), placeholder(`2nd ${gA}`));
+      for (let p = 1; p <= advanceCount / 2; p++) {
+        const q = advanceCount + 1 - p;
+        firstHalf.push(placeholder(`${ordinal(p)} ${gA}`), placeholder(`${ordinal(q)} ${gB}`));
+        secondHalf.push(placeholder(`${ordinal(p)} ${gB}`), placeholder(`${ordinal(q)} ${gA}`));
+      }
     }
     return [...firstHalf, ...secondHalf];
   }
@@ -522,6 +531,96 @@ function buildPairedTierQuarterfinal(entrantSlots: ScheduleTeamRef[], upperTier:
 export function buildTieredKnockout(
   pools: PoolInfo[], tierCount: number, thirdPlace = false, useWildcards = false,
 ): { fixtures: GeneratedFixture[]; warnings: string[] } {
+  // A single group has nothing to reshuffle a shared Quarterfinal against —
+  // the whole point of Cup/Plate/Bowl/Shield is splitting a QF's winners
+  // and losers ACROSS pools (pool winners continue in Cup, runners-up drop
+  // to Plate, etc). With only one pool, buildPairedRankSlots below always
+  // returns exactly 2 slots per rank-pair (one entrant per rank, since
+  // there's only one pool to draw from) — buildPairedTierQuarterfinal then
+  // produces exactly ONE match with a single winner and a single loser, so
+  // generateKnockoutFromSlots on either side (now just 1 slot) returns no
+  // fixtures at all. The result used to be a lone, misleadingly-labeled
+  // "Quarterfinal" per tier-pair with no Semifinal/Final ever following it
+  // (and any rank beyond tierCount not represented anywhere), instead of a
+  // real bracket.
+  //
+  // Fix: with a single group, skip the reshuffle entirely and run ONE plain
+  // knockout over EVERY team in that group, through generateKnockout (NOT
+  // generateKnockoutFromSlots) so the bracket gets STANDARD SEEDING —
+  // top seed vs bottom seed (1st v 4th, 2nd v 3rd for 4 entrants), so the
+  // top two seeds can only meet in the Final — instead of pairing adjacent
+  // ranks against each other (1st v 2nd), which knocks the top two seeds
+  // out against EACH OTHER in the very first round. Deliberately NOT capped
+  // to tierCount: tierCount only ever means "how many Cup/Plate/Bowl/Shield
+  // tiers," which has no meaning once there's nothing to split across tiers
+  // — capping the bracket's own entrant count to it (e.g. tierCount=1) used
+  // to leave only "1st" with no "2nd" to play against, producing a false
+  // "Cup would only have 1 entrant" skip and literally NO knockout stage at
+  // all, even though the pool has plenty of teams to run one. There's no
+  // second pool to drop a loser into either way, so Plate/Bowl/Shield
+  // simply don't apply here — only "Cup" is generated, from the WHOLE
+  // group.
+  if (pools.length <= 1) {
+    const pool = pools[0];
+    if (!pool || pool.size <= 1) return { fixtures: [], warnings: [] };
+    const slots = Array.from({ length: pool.size }, (_, i) => placeholder(`${ordinal(i + 1)} ${pool.name}`));
+    const warnings = tierCount > 1
+      ? [`Only one group — Plate/Bowl/Shield don't apply with a single group. Generated one Cup bracket for the whole group instead.`]
+      : [];
+    return { fixtures: generateKnockout(slots, thirdPlace).map(f => ({ ...f, tier: 'Cup' })), warnings };
+  }
+
+  // With only 2 tiers configured (Cup + Plate, no Bowl/Shield), the general
+  // rank-pair logic below would only ever reshuffle ranks 1 and 2 — any
+  // team that finished 3rd or lower in its group gets NO knockout fixture
+  // at all, even though the pool may have plenty of real teams, since
+  // there's no Bowl/Shield tier to send them to instead. Confirmed against
+  // a real published tournament schedule that a 2-tier knockout is actually
+  // meant to cover the WHOLE pool: every team enters one shared first
+  // round, winners continuing in Cup, losers dropping to Plate — the
+  // simplest possible split, not just a reshuffle of the top 2. (3+ tiers
+  // keep today's existing rank-pair-by-rank-pair behavior below, confirmed
+  // correct against a real 4-pool tournament's own published schedule.)
+  if (tierCount === 2) {
+    const maxRank = pools.length ? Math.min(...pools.map(p => p.size)) : 0;
+    if (maxRank <= 1) return { fixtures: [], warnings: [] };
+    const warnings: string[] = [];
+    const sizes = pools.map(p => p.size);
+    if (Math.max(...sizes) !== Math.min(...sizes)) {
+      warnings.push(`Pools are uneven in size — Cup/Plate only used each group's first ${maxRank} rank(s) (the smallest group's own size); teams ranked lower than that got no fixture.`);
+    }
+    const slots = buildGroupKnockoutSlots(pools, maxRank);
+    const { qfFixtures, upperSemiSlots, lowerSemiSlots } = buildPairedTierQuarterfinal(slots, 'Cup', 'Plate');
+    const fixtures: GeneratedFixture[] = [...qfFixtures];
+
+    // Plate's own Final/3rd-Place-Playoff get placement-range names ("5th-
+    // 6th Placing"/"7th-8th Placing") instead of a generic "Final Plate"/
+    // "3rd Place Playoff Plate" — Plate's own Semifinal keeps the plain
+    // tier-named convention ("SF Plate") though, NOT a placement-range name
+    // — confirmed against a real published schedule that uses exactly this
+    // hybrid (tier wording through the Semifinal, placement wording once it
+    // actually decides final standing). Cup gets the equivalent "Gold
+    // Final"/"Bronze Final" treatment, same convention
+    // buildRankedPlacementKnockout's own top-tier Cup already uses.
+    const topSize = nextPow2(slots.length);
+    const plateLo = topSize / 2 + 1;
+    const plateFinalLabel = `${ordinal(plateLo)}-${ordinal(plateLo + 1)} Placing`;
+    const plateBronzeStart = plateLo + topSize / 4;
+    const plateBronzeLabel = `${ordinal(plateBronzeStart)}-${ordinal(plateBronzeStart + 1)} Placing`;
+    const plateFixtures = generateKnockoutFromSlots(lowerSemiSlots, thirdPlace).map(f => ({
+      ...f, tier: 'Plate',
+      round: f.round === 'Final' ? plateFinalLabel : f.round === '3rd Place Playoff' ? plateBronzeLabel : f.round,
+    }));
+    fixtures.push(...offsetRounds(plateFixtures, 1));
+
+    const cupFixtures = generateKnockoutFromSlots(upperSemiSlots, thirdPlace).map(f => ({
+      ...f, tier: 'Cup',
+      round: f.round === 'Final' ? 'Gold Final' : f.round === '3rd Place Playoff' ? 'Bronze Final' : f.round,
+    }));
+    fixtures.push(...offsetRounds(cupFixtures, 1));
+    return { fixtures, warnings };
+  }
+
   const fixtures: GeneratedFixture[] = [];
   const warnings: string[] = [];
   const pairStartRanks: number[] = [];
@@ -696,7 +795,23 @@ export function buildRankedPlacementKnockout(
       }
     }
 
-    if (topSlots.length > 1) {
+    if (topSlots.length > 1 && pools.length <= 1) {
+      // Single group — same reshuffle-needs-a-second-pool issue
+      // buildTieredKnockout's own doc comment explains: with only one
+      // pool, the shared QF always has exactly one winner and one loser,
+      // so the placement-ladder branch below it (lowerSemiSlots, just 1
+      // slot) produces no fixtures at all — a lone, orphaned QF match
+      // with no Cup Final and no placement bracket either. Just run the
+      // top ranks as one plain Cup bracket instead — generateKnockout (not
+      // generateKnockoutFromSlots) so it's standard-seeded, same reasoning
+      // as buildTieredKnockout's own single-group fix.
+      const cupFixtures = generateKnockout(topSlots, thirdPlace).map(f => ({
+        ...f,
+        tier: 'Cup',
+        round: f.round === 'Final' ? 'Gold Final' : f.round === '3rd Place Playoff' ? 'Bronze Final' : f.round,
+      }));
+      fixtures.push(...cupFixtures);
+    } else if (topSlots.length > 1) {
       const topSize = nextPow2(topSlots.length);
       const lowerLo = topSize / 2 + 1;
       const lowerHi = topSize;

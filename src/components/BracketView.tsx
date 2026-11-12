@@ -5,7 +5,7 @@ import type { SavedMatchResult } from '../stores/matchResultsStore';
 import { useCanvasStore } from '../stores/canvasStore';
 import { buildGroupKnockoutSlots, PLACEHOLDER_COLOR, type ScheduleTeamRef } from '../lib/scheduleGen';
 import {
-  ScheduleBadge, extractKnockoutStage, knockoutStageSize, computeBracketCenters, findMatchScore, findMatchWinner,
+  ScheduleBadge, extractKnockoutStage, knockoutStageSize, computeBracketCenters, findMatchScore, findMatchWinner, bareStageLabel,
   BRACKET_MATCH_H, BRACKET_BASE_GAP, BRACKET_COL_W, BRACKET_COL_GAP,
 } from './TournamentManager';
 
@@ -29,12 +29,82 @@ export interface BracketViewProps {
    *  doesn't otherwise carry (and, for a tiered tournament, must be scoped
    *  to the SAME tier these `matches` belong to). */
   onAddThirdPlace?: () => void;
+  /** Removes the current 3rd-place fixture outright — the counterpart to
+   *  onAddThirdPlace, for when it was added by mistake (or the operator no
+   *  longer wants one) and there's otherwise no way to get rid of it short
+   *  of going to the Schedule tab and finding it by hand. Only offered
+   *  while a 3rd-place match actually exists for this tier. */
+  onRemoveThirdPlace?: () => void;
   /** Looks up the real teams sitting in a Draw group by name, category-
    *  scoped by the caller — powers the manual winner/runner-up pick dropdown
    *  for a Round 1 slot generated with "Manual pick" fill mode (see
    *  ScheduledMatch.knockoutManualFill). Omitted (e.g. the read-only OBS
    *  bracket widget) just means that control never renders. */
   resolveGroupTeams?: (groupName: string) => ScheduleTeamRef[];
+  /** Retro-fits a whole new EARLIER round feeding into today's first/
+   *  earliest stage (e.g. adding a Quarterfinal round before an existing
+   *  Semifinal) — opens a picker (see AddEarlierRoundModal) for which group
+   *  rank fills each new slot, same idea as onAddThirdPlace generalized
+   *  from one fixed match to an entire round. Omitted (e.g. read-only
+   *  contexts) means the "+ Add Earlier Round" button never renders. */
+  onAddRoundBefore?: () => void;
+  /** Deletes every fixture in one whole stage (e.g. every Quarterfinal
+   *  match at once) — the per-column counterpart to the Schedule tab's
+   *  existing per-fixture delete, for when an operator wants to remove an
+   *  entire unwanted round in one action instead of selecting each of its
+   *  matches by hand. Omitted means the per-column delete button never
+   *  renders. */
+  onDeleteRound?: (stageName: string) => void;
+  /** Renames a whole stage's displayed column title (e.g. "Quarterfinal" →
+   *  "Qualifying Round") — cosmetic only, see ScheduledMatch.stageTitle's
+   *  own doc comment for why this never touches the underlying stage key.
+   *  Omitted means every column title is plain static text, not editable. */
+  onRenameStage?: (stageName: string, newTitle: string) => void;
+  /** When true, every column title shows its computed PLACEMENT RANGE
+   *  (e.g. "9th-12th Placing") instead of the tier name ("Bowl Semifinal")
+   *  — see computeRankingTitles in TournamentManager.tsx. A match's own
+   *  manual stageTitle override (if any) still wins either way — this
+   *  only changes what the UN-renamed fallback text is. */
+  rankingMode?: boolean;
+  /** matchId -> computed placement-range label, from computeRankingTitles —
+   *  only consulted while rankingMode is true. A match missing from this
+   *  map (e.g. the shared paired-QF column, which spans two tiers at once)
+   *  just falls back to the plain tier-name title as usual. */
+  rankingTitles?: Map<string, string>;
+  /** Flips Tournament.bracketRankingTitles — left to the caller since it's
+   *  a persisted tournament setting, not local component state. Omitted
+   *  means the toggle button never renders (e.g. read-only contexts). */
+  onToggleRankingMode?: () => void;
+}
+
+// Click-to-edit column title — plain text until clicked, then a text input
+// committing on blur/Enter (Escape cancels without saving). Empty input on
+// commit clears the override back to the stage's real name.
+function EditableStageTitle({ value, onSave }: { value: string; onSave: (next: string) => void }) {
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState(value);
+  if (!editing) {
+    return (
+      <span className="tm-bracket-col-title-text tm-bracket-col-title-text--editable"
+        title="Click to rename this round's title"
+        onClick={() => { setDraft(value); setEditing(true); }}>{value}</span>
+    );
+  }
+  const commit = () => { setEditing(false); if (draft.trim() !== value) onSave(draft.trim()); };
+  return (
+    <input
+      className="tm-bracket-col-title-input"
+      autoFocus
+      value={draft}
+      onChange={e => setDraft(e.target.value)}
+      onBlur={commit}
+      onKeyDown={e => {
+        if (e.key === 'Enter') { e.currentTarget.blur(); }
+        else if (e.key === 'Escape') { setEditing(false); }
+      }}
+      onClick={e => e.stopPropagation()}
+    />
+  );
 }
 
 // Shared bracket-tree renderer — the geometry/rendering half of what used to
@@ -43,18 +113,36 @@ export interface BracketViewProps {
 // OBS overlay), which had drifted into two near-identical copies of the same
 // stage-bucketing + SVG-connector + 3rd-place-column code. Extracted so a
 // Cup/Plate/Bowl/Shield tournament's per-tier brackets don't need a third copy.
-export function BracketView({ matches, thirdPlaceMatch, results, tournamentId, editable, onSelectTeam, onAddThirdPlace, resolveGroupTeams }: BracketViewProps) {
+export function BracketView({ matches, thirdPlaceMatch, results, tournamentId, editable, onSelectTeam, onAddThirdPlace, onRemoveThirdPlace, resolveGroupTeams, onAddRoundBefore, onDeleteRound, onRenameStage, rankingMode, rankingTitles, onToggleRankingMode }: BracketViewProps) {
   const { updateMatch } = useMatchScheduleStore();
   const [editMode, setEditMode] = useState(false);
 
-  const stages = useMemo(() => {
+  // A genuine bracket-tree stage always has a POWER-OF-2 size (every round
+  // halves the one before it). A standalone mini round-robin used to
+  // decide a tie for placement (e.g. "13th-15th Placing" among 3 teams —
+  // 3 matches, nobody eliminated, nothing feeds in or out of it) can share
+  // the same "Nth-Mth Placing" text pattern a real placement-ladder stage
+  // uses, but its size won't be a power of 2 — it was never built by
+  // buildPlacementLadder. Feeding one into the tree math below
+  // (computeBracketCenters, the feederIdx connector-line detector,
+  // stacked-sibling pairing) corrupts the WHOLE bracket's layout, since all
+  // of that assumes every stage size is some clean power of 2. Split out
+  // here instead: `stages` keeps only real tree stages for all the
+  // existing math; `standaloneStages` renders separately below, as a plain
+  // list with no connector lines or column pairing at all.
+  const isPow2 = (n: number) => n > 0 && (n & (n - 1)) === 0;
+  const { stages, standaloneStages } = useMemo(() => {
     const byStage = new Map<string, ScheduledMatch[]>();
     for (const m of matches) {
       const key = extractKnockoutStage(m)!;
       if (!byStage.has(key)) byStage.set(key, []);
       byStage.get(key)!.push(m);
     }
-    return Array.from(byStage.entries()).sort((a, b) => knockoutStageSize(b[0]) - knockoutStageSize(a[0]));
+    const entries = Array.from(byStage.entries());
+    return {
+      stages: entries.filter(([name]) => isPow2(knockoutStageSize(name))).sort((a, b) => knockoutStageSize(b[0]) - knockoutStageSize(a[0])),
+      standaloneStages: entries.filter(([name]) => !isPow2(knockoutStageSize(name))),
+    };
   }, [matches]);
 
   // A stage is normally fed by the immediately preceding one (today's only
@@ -77,10 +165,28 @@ export function BracketView({ matches, thirdPlaceMatch, results, tournamentId, e
       for (let f = s - 1; f >= 0; f--) {
         const feederMatches = stages[f][1];
         const feeds = myMatches.some(m =>
-          feederMatches.some(fm =>
-            m.teamAName === `Winner of ${fm.round}` || m.teamAName === `Loser of ${fm.round}` ||
-            m.teamBName === `Winner of ${fm.round}` || m.teamBName === `Loser of ${fm.round}`
-          )
+          feederMatches.some(fm => {
+            // A shared/paired Quarterfinal (tier like "Cup/Plate") is
+            // referenced as "Winner of {tier} {bareLabel}" — tier BEFORE
+            // the match label — matching tournamentAutoAdvance.ts's own
+            // resolution convention for that case exactly (see its
+            // pairedQfMatches handling). Every other stage is referenced
+            // as plain "Winner of {fm.round}" (the stored round text,
+            // which already has any tier suffix AFTER the label instead).
+            // Checking both here (not just the plain one) is what actually
+            // matters: get this wrong and the connector lines/column
+            // placement for a Cup/Plate-paired Quarterfinal silently stop
+            // recognizing it as the feeder for the Cup/Plate Semifinals
+            // that follow it, even though the real data resolution (which
+            // never goes through this file) was never affected.
+            const pairedRef = fm.tier?.includes('/') ? `${fm.tier} ${bareStageLabel(fm)}` : null;
+            return m.teamAName === `Winner of ${fm.round}` || m.teamAName === `Loser of ${fm.round}` ||
+              m.teamBName === `Winner of ${fm.round}` || m.teamBName === `Loser of ${fm.round}` ||
+              (pairedRef !== null && (
+                m.teamAName === `Winner of ${pairedRef}` || m.teamAName === `Loser of ${pairedRef}` ||
+                m.teamBName === `Winner of ${pairedRef}` || m.teamBName === `Loser of ${pairedRef}`
+              ));
+          })
         );
         if (feeds) return f;
       }
@@ -110,7 +216,16 @@ export function BracketView({ matches, thirdPlaceMatch, results, tournamentId, e
 
   const centers = useMemo(() => computeBracketCenters(primaryStages.map(([, ms]) => ms.length)), [primaryStages]);
   const bracketHeight = centers[0] ? centers[0].length * (BRACKET_MATCH_H + BRACKET_BASE_GAP) : 0;
-  const bracketWidth = primaryStages.length * (BRACKET_COL_W + BRACKET_COL_GAP) - BRACKET_COL_GAP;
+  // Standalone stages (see isPow2 split above) render as EXTRA columns
+  // trailing the real bracket tree — same column width/title-bar styling
+  // as every other round, just no connector lines in or out (there's
+  // nothing to connect: nobody feeds into a 3-way round robin, and nobody
+  // continues from it). Matches stack vertically within the column using
+  // the same per-match unit spacing round 0 of the real tree uses.
+  const standaloneColHeight = (count: number) => count * (BRACKET_MATCH_H + BRACKET_BASE_GAP);
+  const maxStandaloneHeight = standaloneStages.reduce((max, [, ms]) => Math.max(max, standaloneColHeight(ms.length)), 0);
+  const totalCols = primaryStages.length + standaloneStages.length;
+  const bracketWidth = totalCols * (BRACKET_COL_W + BRACKET_COL_GAP) - BRACKET_COL_GAP;
   // Vertical offset for the k-th stacked sibling under its primary's own
   // single match (k=0 is the first/closest) — same spacing the 3rd Place
   // Playoff already uses below the Final.
@@ -133,6 +248,7 @@ export function BracketView({ matches, thirdPlaceMatch, results, tournamentId, e
     bracketHeight,
     thirdPlaceMatch ? thirdPlaceY + BRACKET_MATCH_H / 2 + 20 : 0,
     maxStackedBottom ? maxStackedBottom + BRACKET_MATCH_H / 2 + 20 : 0,
+    maxStandaloneHeight,
   );
   const naturalWidth = bracketWidth;
   const naturalHeight = containerHeight + 24;
@@ -158,25 +274,33 @@ export function BracketView({ matches, thirdPlaceMatch, results, tournamentId, e
   const findScore = (m: ScheduledMatch) => findMatchScore(m, results, tournamentId);
   const findWinner = (m: ScheduledMatch) => findMatchWinner(m, results, tournamentId);
 
-  // Round-1 slot arrangement — lets an operator change which entrant (e.g.
-  // "1st Group A") lands in which bracket position, without regenerating the
-  // whole schedule. Only Round 1 is editable this way: later rounds are
-  // winner placeholders that already get filled in automatically as results
-  // come in (see the bracket auto-advance effect in TournamentManager.tsx).
-  interface BracketSlot { matchId: string; side: 'A' | 'B'; name: string; shortName?: string; color: string; logo?: string; }
-  const round1Slots: BracketSlot[] = useMemo(() => {
-    const round1 = stages[0]?.[1] ?? [];
+  // Slot arrangement — lets an operator change which entrant (e.g. "1st
+  // Group A", or a later round's own "Winner of Quarterfinal 2") lands in
+  // which bracket position, without regenerating the whole schedule. Swaps
+  // are scoped to ONE column at a time (stageIdx) — swapping across
+  // different stages wouldn't mean anything structurally (a Quarterfinal
+  // entrant and a Semifinal entrant aren't interchangeable slots). Every
+  // primary column is editable this way now, not just Round 1 — a later
+  // round's slot can just as easily need a manual fix (e.g. after manually
+  // adding an earlier round, or correcting a wrong auto-advance).
+  interface BracketSlot { stageIdx: number; matchId: string; side: 'A' | 'B'; name: string; shortName?: string; color: string; logo?: string; }
+  const allSlots: BracketSlot[] = useMemo(() => {
     const slots: BracketSlot[] = [];
-    for (const m of round1) {
-      slots.push({ matchId: m.id, side: 'A', name: m.teamAName, shortName: m.teamAShortName, color: m.teamAColor, logo: m.teamALogo });
-      if (m.teamBName) slots.push({ matchId: m.id, side: 'B', name: m.teamBName, shortName: m.teamBShortName, color: m.teamBColor, logo: m.teamBLogo });
-    }
+    primaryStages.forEach(([, stageMatches], stageIdx) => {
+      for (const m of stageMatches) {
+        slots.push({ stageIdx, matchId: m.id, side: 'A', name: m.teamAName, shortName: m.teamAShortName, color: m.teamAColor, logo: m.teamALogo });
+        if (m.teamBName) slots.push({ stageIdx, matchId: m.id, side: 'B', name: m.teamBName, shortName: m.teamBShortName, color: m.teamBColor, logo: m.teamBLogo });
+      }
+    });
     return slots;
-  }, [stages]);
+  }, [primaryStages]);
+  // Round 1 specifically still powers Auto-arrange/Draw below (those only
+  // make sense for the group-stage entry round, which always starts there).
+  const round1Slots = useMemo(() => allSlots.filter(s => s.stageIdx === 0), [allSlots]);
 
   const swapSlot = (matchId: string, side: 'A' | 'B', newName: string) => {
-    const from = round1Slots.find(s => s.matchId === matchId && s.side === side);
-    const to = round1Slots.find(s => s.name === newName);
+    const from = allSlots.find(s => s.matchId === matchId && s.side === side);
+    const to = from && allSlots.find(s => s.stageIdx === from.stageIdx && s.name === newName);
     if (!from || !to || from.name === to.name) return;
     const patchFor = (slot: BracketSlot, team: BracketSlot) => slot.side === 'A'
       ? { teamAName: team.name, teamAShortName: team.shortName, teamAColor: team.color, teamALogo: team.logo }
@@ -292,11 +416,39 @@ export function BracketView({ matches, thirdPlaceMatch, results, tournamentId, e
 
   const semifinalStage = stages.find(([name]) => name === 'Semifinal');
   const canAddThirdPlace = editable && !!onAddThirdPlace && !!semifinalStage && !thirdPlaceMatch;
+  const canRemoveThirdPlace = editable && !!onRemoveThirdPlace && !!thirdPlaceMatch;
+  const canAddRoundBefore = editable && !!onAddRoundBefore && primaryStages.length > 0;
+  const deleteRound = (stageName: string) => {
+    if (!onDeleteRound) return;
+    const count = (stages.find(([name]) => name === stageName)?.[1] ?? []).length;
+    if (!window.confirm(`Delete the whole ${stageName} round (${count} match${count === 1 ? '' : 'es'})? This can be undone from the Undo toast.`)) return;
+    onDeleteRound(stageName);
+  };
+  const removeThirdPlace = () => {
+    if (!onRemoveThirdPlace) return;
+    if (!window.confirm('Remove the 3rd Place Playoff? This can be undone from the Undo toast.')) return;
+    onRemoveThirdPlace();
+  };
+
+  // Resolves a column/match's title: a manual stageTitle override always
+  // wins; otherwise ranking mode shows the computed placement range (when
+  // one exists for this match — the shared paired-QF column never has one);
+  // otherwise the plain tier-name fallback the caller already computed.
+  const titleFor = (m: { stageTitle?: string; id: string } | undefined, fallback: string): string => {
+    if (m?.stageTitle) return m.stageTitle;
+    if (rankingMode) {
+      const r = m ? rankingTitles?.get(m.id) : undefined;
+      if (r) return r;
+    }
+    return fallback;
+  };
 
   // Shared match-card renderer — used for every primary-column match, every
   // stacked-sibling match (see stackedGroups above), and the 3rd Place
   // Playoff below, so all three stay visually identical.
-  const renderMatch = (m: ScheduledMatch, centerY: number, slotEditable: boolean) => {
+  const renderMatch = (m: ScheduledMatch, centerY: number, stageIdx: number | null) => {
+    const slotEditable = !!editable && editMode && stageIdx !== null;
+    const slotOptions = stageIdx !== null ? allSlots.filter(s => s.stageIdx === stageIdx) : [];
     const score = findScore(m);
     const win = findWinner(m);
     const aWins = win?.side === 'A';
@@ -327,7 +479,7 @@ export function BracketView({ matches, thirdPlaceMatch, results, tournamentId, e
               value={m.teamAName}
               onChange={e => e.target.value === TBD_OPTION ? setSlotToTBD(m.id, 'A', m.teamAName) : swapSlot(m.id, 'A', e.target.value)}
             >
-              {round1Slots.map(s => <option key={`${s.matchId}-${s.side}`} value={s.name}>{s.name}</option>)}
+              {slotOptions.map(s => <option key={`${s.matchId}-${s.side}`} value={s.name}>{s.name}</option>)}
               {resolveGroupTeams && PLACEHOLDER_RANK_RE.test(m.teamAName) && <option value={TBD_OPTION}>— Set to TBD —</option>}
             </select>
           ) : aPlaceholderMatch ? (
@@ -367,7 +519,7 @@ export function BracketView({ matches, thirdPlaceMatch, results, tournamentId, e
               value={m.teamBName}
               onChange={e => e.target.value === TBD_OPTION ? setSlotToTBD(m.id, 'B', m.teamBName) : swapSlot(m.id, 'B', e.target.value)}
             >
-              {round1Slots.map(s => <option key={`${s.matchId}-${s.side}`} value={s.name}>{s.name}</option>)}
+              {slotOptions.map(s => <option key={`${s.matchId}-${s.side}`} value={s.name}>{s.name}</option>)}
               {resolveGroupTeams && PLACEHOLDER_RANK_RE.test(m.teamBName) && <option value={TBD_OPTION}>— Set to TBD —</option>}
             </select>
           ) : bPlaceholderMatch ? (
@@ -406,11 +558,29 @@ export function BracketView({ matches, thirdPlaceMatch, results, tournamentId, e
 
   return (
     <div className="tm-bracket-panel">
-      {editable && (round1Slots.length > 0 || canAddThirdPlace) && (
+      {editable && (round1Slots.length > 0 || canAddThirdPlace || canRemoveThirdPlace || canAddRoundBefore || !!onToggleRankingMode) && (
         <div className="tm-bracket-modal-header">
+          {onToggleRankingMode && (
+            <button className={`tm-io-btn${rankingMode ? ' tm-io-btn--ok' : ''}`} onClick={onToggleRankingMode}
+              title={rankingMode
+                ? 'Showing placement ranges (e.g. "9th-12th Placing") instead of tier names — click to switch back to Cup/Plate/Bowl/Shield'
+                : 'Showing tier names (Cup/Plate/Bowl/Shield) — click to show each column\'s actual placement range instead'}>
+              {rankingMode ? 'Titles: Ranking Numbers' : 'Titles: Tier Names'}
+            </button>
+          )}
+          {canAddRoundBefore && (
+            <button className="tm-io-btn" onClick={onAddRoundBefore} title="Insert a new round before today's first round — e.g. add a Quarterfinal before an existing Semifinal. Pick which group rank fills each new slot.">
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>+ Add Earlier Round</span>
+            </button>
+          )}
           {canAddThirdPlace && (
             <button className="tm-io-btn" onClick={onAddThirdPlace} title="Add a 3rd/4th place playoff between the Semifinal losers">
               <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}><Medal size={14} /> Add 3rd Place Playoff</span>
+            </button>
+          )}
+          {canRemoveThirdPlace && (
+            <button className="tm-io-btn" onClick={removeThirdPlace} title="Remove the 3rd Place Playoff">
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}><Medal size={14} /> Remove 3rd Place Playoff</span>
             </button>
           )}
           {round1Slots.length > 0 && (
@@ -553,10 +723,57 @@ export function BracketView({ matches, thirdPlaceMatch, results, tournamentId, e
                     the OBS bracket widget (no tier chip row visible there,
                     unlike the in-app Bracket tab) shows a bare "Semifinal"
                     with no way to tell which tier's bracket is on screen. */}
-                <div className="tm-bracket-col-title">{stageMatches[0]?.tier ? `${stageMatches[0].tier} ${stageName}` : stageName}</div>
-                {stageMatches.map((m, i) => renderMatch(m, centers[r]?.[i] ?? 0, !!editable && editMode && r === 0))}
+                <div className="tm-bracket-col-title" style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 4 }}>
+                  {editable && onRenameStage ? (
+                    <EditableStageTitle
+                      value={titleFor(stageMatches[0], stageMatches[0]?.tier ? `${stageMatches[0].tier} ${stageName}` : stageName)}
+                      onSave={next => onRenameStage(stageName, next)}
+                    />
+                  ) : (
+                    <span>{titleFor(stageMatches[0], stageMatches[0]?.tier ? `${stageMatches[0].tier} ${stageName}` : stageName)}</span>
+                  )}
+                  {editable && onDeleteRound && (
+                    <button type="button" className="tm-io-btn" style={{ padding: '0 4px' }}
+                      onClick={() => deleteRound(stageName)} title={`Delete the whole ${stageName} round`}>×</button>
+                  )}
+                </div>
+                {stageMatches.map((m, i) => renderMatch(m, centers[r]?.[i] ?? 0, r))}
               </div>
             ))}
+            {/* Standalone stages (see the isPow2 split above) — e.g. a
+                3-way round robin deciding 13th-15th, nobody eliminated,
+                nothing feeds in or out of it. Rendered as ordinary trailing
+                columns, same width/title-bar/match-card styling as every
+                other round, just with no connector lines drawn to or from
+                them (there's nothing to connect) and matches simply
+                stacked top to bottom instead of paired by a bracket tree. */}
+            {standaloneStages.map(([stageName, stageMatches], si) => {
+              const col = primaryStages.length + si;
+              const unit0 = BRACKET_MATCH_H + BRACKET_BASE_GAP;
+              return (
+                <div
+                  key={stageName}
+                  className="tm-bracket-col"
+                  style={{ position: 'absolute', left: col * (BRACKET_COL_W + BRACKET_COL_GAP), top: 0, width: BRACKET_COL_W, height: containerHeight + 24 }}
+                >
+                  <div className="tm-bracket-col-title" style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 4 }}>
+                    {editable && onRenameStage ? (
+                      <EditableStageTitle
+                        value={titleFor(stageMatches[0], stageMatches[0]?.tier ? `${stageMatches[0].tier} ${stageName}` : stageName)}
+                        onSave={next => onRenameStage(stageName, next)}
+                      />
+                    ) : (
+                      <span>{titleFor(stageMatches[0], stageMatches[0]?.tier ? `${stageMatches[0].tier} ${stageName}` : stageName)}</span>
+                    )}
+                    {editable && onDeleteRound && (
+                      <button type="button" className="tm-io-btn" style={{ padding: '0 4px' }}
+                        onClick={() => deleteRound(stageName)} title={`Delete the whole ${stageName} round`}>×</button>
+                    )}
+                  </div>
+                  {stageMatches.map((m, i) => renderMatch(m, unit0 / 2 + i * unit0, null))}
+                </div>
+              );
+            })}
             {/* Stacked siblings (e.g. "11th-12th Placing") render in their
                 primary's column, offset below it — same treatment as the
                 3rd Place Playoff block further down, generalized. */}
@@ -572,9 +789,16 @@ export function BracketView({ matches, thirdPlaceMatch, results, tournamentId, e
                     style={{ position: 'absolute', left: col * (BRACKET_COL_W + BRACKET_COL_GAP), top: 0, width: BRACKET_COL_W, height: containerHeight + 24 }}
                   >
                     <div className="tm-bracket-col-title tm-bracket-col-title--third" style={{ position: 'absolute', top: y - BRACKET_MATCH_H / 2 - 16 }}>
-                      {stageMatches[0]?.tier ? `${stageMatches[0].tier} ${stageName}` : stageName}
+                      {editable && onRenameStage ? (
+                        <EditableStageTitle
+                          value={titleFor(stageMatches[0], stageMatches[0]?.tier ? `${stageMatches[0].tier} ${stageName}` : stageName)}
+                          onSave={next => onRenameStage(stageName, next)}
+                        />
+                      ) : (
+                        titleFor(stageMatches[0], stageMatches[0]?.tier ? `${stageMatches[0].tier} ${stageName}` : stageName)
+                      )}
                     </div>
-                    {stageMatches.map(m => renderMatch(m, y, false))}
+                    {stageMatches.map(m => renderMatch(m, y, null))}
                   </div>
                 );
               })
@@ -592,7 +816,17 @@ export function BracketView({ matches, thirdPlaceMatch, results, tournamentId, e
                   <div
                     className="tm-bracket-col-title tm-bracket-col-title--third"
                     style={{ position: 'absolute', top: thirdPlaceY - BRACKET_MATCH_H / 2 - 16 }}
-                  ><span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}><Medal size={12} /> {thirdPlaceMatch.tier ? `${thirdPlaceMatch.tier} ` : ''}3rd Place</span></div>
+                  ><span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                      <Medal size={12} />
+                      {editable && onRenameStage ? (
+                        <EditableStageTitle
+                          value={titleFor(thirdPlaceMatch, `${thirdPlaceMatch.tier ? `${thirdPlaceMatch.tier} ` : ''}3rd Place`)}
+                          onSave={next => onRenameStage('3rd Place', next)}
+                        />
+                      ) : (
+                        titleFor(thirdPlaceMatch, `${thirdPlaceMatch.tier ? `${thirdPlaceMatch.tier} ` : ''}3rd Place`)
+                      )}
+                    </span></div>
                   <div
                     className="tm-bracket-match"
                     style={{ position: 'absolute', top: thirdPlaceY - BRACKET_MATCH_H / 2, left: 0, width: BRACKET_COL_W, height: BRACKET_MATCH_H }}

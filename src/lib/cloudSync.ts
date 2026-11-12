@@ -19,7 +19,14 @@ import type { Tournament } from '../types/tournament';
 // no separate credential. See the "Multi-venue cloud sync" plan for the
 // full design.
 const API_BASE = 'https://event.gomonetwork.com';
-const PULL_INTERVAL_MS = 30000;
+// How long another venue can wait before seeing a pushed change — there's
+// no push-to-client channel (websocket/SSE) from the server, so this flat
+// poll is the only thing standing between "pushed" and "visible elsewhere".
+// Lowered from 30s to feel close to instant for live scoring without
+// hammering the server — each pull is a single lightweight per-vendor
+// query (see the pull route), so a few requests/minute per connected
+// device is cheap.
+const PULL_INTERVAL_MS = 8000;
 const PUSH_DEBOUNCE_MS = 2500;
 
 let pullTimer: ReturnType<typeof setInterval> | null = null;
@@ -46,6 +53,33 @@ const lastPushedTournament = new Map<string, string>();
 const lastPushedMatch = new Map<string, string>();
 const lastPushedResult = new Map<string, string>();
 const lastPushedTeam = new Map<string, string>();
+
+// A SEPARATE snapshot, in the RAW local-record shape (never the transformed
+// push `data` shape above) — used exclusively by pullAll's own
+// hasUnpushedLocalEdit check. lastPushedMatch/Result/Team intentionally
+// store the TRANSFORMED payload actually sent to the server (matchNumber
+// attached, team logos resolved to cloud reference URLs, live score fields
+// merged in) so pushAll's own incremental diff compares transformed-against-
+// transformed correctly. But matchNumber is never written onto the raw
+// local record at all (it's computed fresh in buildPushPayload every time),
+// and a local-server logo URL is DELIBERATELY left un-rewritten locally
+// (see buildPushPayload's own comment) — so a raw local record almost never
+// equals its own confirmed-pushed transformed snapshot, even seconds after a
+// perfectly successful push with nothing further edited. hasUnpushedLocalEdit
+// used to compare straight against lastPushedMatch/Result/Team, so it was
+// comparing two different shapes and came back "mismatched" (→ "there's an
+// unpushed local edit, don't overwrite it") for nearly every record that had
+// ever been pushed from this device — permanently blocking ANY further
+// incoming pull from ever updating that record again, on exactly the device
+// that originally created it. That's what made another venue's completed
+// result/fixture update never show up: the originating device silently
+// discarded every pull for its own fixtures/results/teams forever once it
+// had pushed them once. These maps track the raw shape on BOTH sides (set
+// from the RAW arrays after a push, and from the already-raw-shaped
+// `incoming` object after a pull) so the comparison is apples-to-apples.
+const lastSyncedRawMatch = new Map<string, string>();
+const lastSyncedRawResult = new Map<string, string>();
+const lastSyncedRawTeam = new Map<string, string>();
 
 function recordKey(venueLabel: string | undefined, data: unknown): string {
   return JSON.stringify({ venueLabel, data });
@@ -382,12 +416,19 @@ async function buildPushPayload(tournaments: Tournament[], incremental: boolean)
   const matchRows = allMatches.map((m, i) => ({ id: m.id, tournamentId: m.tournamentId!, venueLabel: m.venueLabel ?? venueLabel, data: matchesData[i] }));
   const resultRows = allResults.map((r, i) => ({ id: r.id, tournamentId: r.tournamentId!, venueLabel: r.venueLabel ?? venueLabel, data: resultsData[i] }));
   const teamRows = allTeams.map((tm, i) => ({ id: tm.id, tournamentId: tm.tournamentId!, venueLabel, data: teamsData[i] }));
+  // Raw (untransformed) counterparts, same venueLabel each row above
+  // resolved to — see lastSyncedRawMatch/Result/Team's own doc comment for
+  // why recordPushed needs these alongside the transformed rows.
+  const rawMatches = allMatches.map((m, i) => ({ id: m.id, venueLabel: matchRows[i].venueLabel, raw: m }));
+  const rawResults = allResults.map((r, i) => ({ id: r.id, venueLabel: resultRows[i].venueLabel, raw: r }));
+  const rawTeams = allTeams.map((tm, i) => ({ id: tm.id, venueLabel: teamRows[i].venueLabel, raw: tm }));
 
   return {
     tournaments: incremental ? tournamentRows.filter(t => recordKey(undefined, t.data) !== lastPushedTournament.get(t.id)) : tournamentRows,
     matches: incremental ? matchRows.filter(m => recordKey(m.venueLabel, m.data) !== lastPushedMatch.get(m.id)) : matchRows,
     results: incremental ? resultRows.filter(r => recordKey(r.venueLabel, r.data) !== lastPushedResult.get(r.id)) : resultRows,
     teams: incremental ? teamRows.filter(tm => recordKey(tm.venueLabel, tm.data) !== lastPushedTeam.get(tm.id)) : teamRows,
+    rawMatches, rawResults, rawTeams,
     logos: Array.from(pendingLogos, ([hash, v]) => ({ hash, mimeType: v.mimeType, base64: v.base64 })),
     deletedMatchIds,
     deletedResultIds,
@@ -404,25 +445,36 @@ function recordPushed(payload: {
   matches: { id: string; venueLabel?: string; data: unknown }[];
   results: { id: string; venueLabel?: string; data: unknown }[];
   teams: { id: string; venueLabel?: string; data: unknown }[];
+  rawMatches?: { id: string; venueLabel?: string; raw: unknown }[];
+  rawResults?: { id: string; venueLabel?: string; raw: unknown }[];
+  rawTeams?: { id: string; venueLabel?: string; raw: unknown }[];
 }) {
   for (const t of payload.tournaments) lastPushedTournament.set(t.id, recordKey(undefined, t.data));
   for (const m of payload.matches) lastPushedMatch.set(m.id, recordKey(m.venueLabel, m.data));
   for (const r of payload.results) lastPushedResult.set(r.id, recordKey(r.venueLabel, r.data));
   for (const tm of payload.teams) lastPushedTeam.set(tm.id, recordKey(tm.venueLabel, tm.data));
+  // Raw-shape snapshots, scoped to the SAME ids actually just confirmed
+  // pushed above — see lastSyncedRawMatch/Result/Team's own doc comment.
+  const matchIds = new Set(payload.matches.map(m => m.id));
+  const resultIds = new Set(payload.results.map(r => r.id));
+  const teamIds = new Set(payload.teams.map(tm => tm.id));
+  for (const m of payload.rawMatches ?? []) if (matchIds.has(m.id)) lastSyncedRawMatch.set(m.id, recordKey(m.venueLabel, m.raw));
+  for (const r of payload.rawResults ?? []) if (resultIds.has(r.id)) lastSyncedRawResult.set(r.id, recordKey(r.venueLabel, r.raw));
+  for (const tm of payload.rawTeams ?? []) if (teamIds.has(tm.id)) lastSyncedRawTeam.set(tm.id, recordKey(tm.venueLabel, tm.raw));
 }
 
 function clearPushedDeletions(payload: { deletedMatchIds: string[]; deletedResultIds: string[]; deletedTeamIds: string[] }) {
   if (payload.deletedMatchIds.length) {
     useMatchScheduleStore.getState().clearPendingDeletedIds(payload.deletedMatchIds);
-    for (const id of payload.deletedMatchIds) lastPushedMatch.delete(id);
+    for (const id of payload.deletedMatchIds) { lastPushedMatch.delete(id); lastSyncedRawMatch.delete(id); }
   }
   if (payload.deletedResultIds.length) {
     useMatchResultsStore.getState().clearPendingDeletedIds(payload.deletedResultIds);
-    for (const id of payload.deletedResultIds) lastPushedResult.delete(id);
+    for (const id of payload.deletedResultIds) { lastPushedResult.delete(id); lastSyncedRawResult.delete(id); }
   }
   if (payload.deletedTeamIds.length) {
     useTeamDbStore.getState().clearPendingDeletedIds(payload.deletedTeamIds);
-    for (const id of payload.deletedTeamIds) lastPushedTeam.delete(id);
+    for (const id of payload.deletedTeamIds) { lastPushedTeam.delete(id); lastSyncedRawTeam.delete(id); }
   }
 }
 
@@ -611,6 +663,10 @@ export async function pushResultsOnly(tournamentId: string, resultId?: string): 
       return { ok: false, error };
     }
     for (const r of resultRows) lastPushedResult.set(r.id, recordKey(r.venueLabel, r.data));
+    // See lastSyncedRawResult's own doc comment — raw shape, not the
+    // transformed `data` just sent, so a later pull's hasUnpushedLocalEdit
+    // check compares apples-to-apples against this device's own local copy.
+    for (const r of allResults) lastSyncedRawResult.set(r.id, recordKey(r.venueLabel ?? venueLabel, r));
     useCloudSyncStatus.getState().setLastError(null);
     return { ok: true, count: resultRows.length };
   } catch {
@@ -642,6 +698,9 @@ export async function pullResultsOnly(tournamentId: string): Promise<{ ok: boole
       const incoming: SavedMatchResult = { ...rr.data, id: rr.id, tournamentId: rr.tournamentId, venueLabel: rr.venueLabel };
       useMatchResultsStore.setState(s => ({ results: upsertById(s.results, incoming) }));
       lastPushedResult.set(rr.id, recordKey(rr.venueLabel, rr.data));
+      // `incoming` IS the new raw local record (just applied above) — see
+      // lastSyncedRawResult's own doc comment.
+      lastSyncedRawResult.set(rr.id, recordKey(rr.venueLabel, incoming));
     }
     useMatchResultsStore.getState().dedupeBySourceSchedule();
     useCloudSyncStatus.getState().setLastError(null);
@@ -922,16 +981,21 @@ async function pullAll() {
     // data again a while later": the edit was real and briefly correct
     // on-screen, then the NEXT 30s pull tick clobbered it back to
     // whatever the cloud last had before the push caught up. Detected by
-    // comparing the CURRENT local record against lastPushed*'s own
-    // snapshot of what was last CONFIRMED to have reached the cloud (same
-    // map pushAll's own incremental diff already reads) — a mismatch
-    // means there's a local edit in flight that this pull must not
-    // overwrite; the next push cycle (or this device's own retry) will
-    // send it and reconcile naturally once lastPushed* catches up.
+    // comparing the CURRENT local record against lastSyncedRaw*'s own
+    // snapshot of what was last CONFIRMED to have reached the cloud, IN THE
+    // SAME RAW SHAPE (see that map's own doc comment — comparing against
+    // lastPushedMatch/Result/Team directly here used to compare a raw
+    // record against a TRANSFORMED one, a shape mismatch that was almost
+    // always "different" and so permanently blocked every future pull for
+    // any record this device had ever pushed — the real cause of a
+    // completed fixture/result on another venue never showing up here). A
+    // genuine mismatch means there's a local edit in flight that this pull
+    // must not overwrite; the next push cycle (or this device's own retry)
+    // will send it and reconcile naturally once lastSyncedRaw* catches up.
     const hasUnpushedLocalEdit = (
-      lastPushed: Map<string, string>, id: string, local: unknown,
+      lastSynced: Map<string, string>, id: string, local: unknown,
     ): boolean => {
-      const confirmed = lastPushed.get(id);
+      const confirmed = lastSynced.get(id);
       return confirmed !== undefined && confirmed !== recordKey(ownVenueLabel, local);
     };
 
@@ -971,10 +1035,11 @@ async function pullAll() {
       if (liveIds.has(rm.id) && !(rm.data as any)?.completedAt) continue;
       if (pendingDeletedMatchIds.has(rm.id)) continue;
       const beforeMatch = useMatchScheduleStore.getState().matches.find(m => m.id === rm.id);
-      if (beforeMatch && hasUnpushedLocalEdit(lastPushedMatch, rm.id, beforeMatch)) continue;
+      if (beforeMatch && hasUnpushedLocalEdit(lastSyncedRawMatch, rm.id, beforeMatch)) continue;
       const incoming: ScheduledMatch = { ...rm.data, id: rm.id, tournamentId: rm.tournamentId, venueLabel: rm.venueLabel };
       useMatchScheduleStore.setState(s => ({ matches: upsertById(s.matches, incoming).sort(sortMatches) }));
       lastPushedMatch.set(rm.id, recordKey(rm.venueLabel, rm.data));
+      lastSyncedRawMatch.set(rm.id, recordKey(rm.venueLabel, incoming));
       // Only a GENUINE change (not this device's own edit echoing back —
       // that case has before/incoming already equal, since the local store
       // was updated the instant the edit happened) and never on the
@@ -988,10 +1053,11 @@ async function pullAll() {
     for (const rr of body.results ?? []) {
       if (pendingDeletedResultIds.has(rr.id)) continue;
       const beforeResult = useMatchResultsStore.getState().results.find(r => r.id === rr.id);
-      if (beforeResult && hasUnpushedLocalEdit(lastPushedResult, rr.id, beforeResult)) continue;
+      if (beforeResult && hasUnpushedLocalEdit(lastSyncedRawResult, rr.id, beforeResult)) continue;
       const incoming: SavedMatchResult = { ...rr.data, id: rr.id, tournamentId: rr.tournamentId, venueLabel: rr.venueLabel };
       useMatchResultsStore.setState(s => ({ results: upsertById(s.results, incoming) }));
       lastPushedResult.set(rr.id, recordKey(rr.venueLabel, rr.data));
+      lastSyncedRawResult.set(rr.id, recordKey(rr.venueLabel, incoming));
       if (!isInitialSync && JSON.stringify(beforeResult) !== JSON.stringify(incoming)) {
         const who = rr.venueLabel ? `${rr.venueLabel} ${beforeResult ? 'updated' : 'saved'}` : (beforeResult ? 'Updated' : 'New');
         useSyncNotificationStore.getState().pushNotification(`${who} result: ${incoming.teamAName} vs ${incoming.teamBName} (${incoming.scoreA}–${incoming.scoreB})`);
@@ -1005,10 +1071,11 @@ async function pullAll() {
     for (const rtm of body.teams ?? []) {
       if (pendingDeletedTeamIds.has(rtm.id)) continue;
       const before = useTeamDbStore.getState().teams.find(t => t.id === rtm.id);
-      if (before && hasUnpushedLocalEdit(lastPushedTeam, rtm.id, before)) continue;
+      if (before && hasUnpushedLocalEdit(lastSyncedRawTeam, rtm.id, before)) continue;
       const incoming: SavedTeam = { ...rtm.data, id: rtm.id, tournamentId: rtm.tournamentId };
       useTeamDbStore.setState(s => ({ teams: upsertById(s.teams, incoming) }));
       lastPushedTeam.set(rtm.id, recordKey(rtm.venueLabel, rtm.data));
+      lastSyncedRawTeam.set(rtm.id, recordKey(rtm.venueLabel, incoming));
       // A team edited on ANOTHER venue only carries its OWN fixtures'/
       // results' teamALogo/etc. correctly (that venue's local cascade
       // already fixed those before pushing). This device may separately
