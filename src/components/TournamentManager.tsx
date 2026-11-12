@@ -42,7 +42,7 @@ import { useMatchResultsStore, type SavedMatchResult } from '../stores/matchResu
 import { useRundownStore, sortRundownSegments, deriveRundownStatus, type RundownSegment } from '../stores/rundownStore';
 import { resolveImageUrl, transparentLogoUrl } from '../lib/imageUrl';
 import { guardScoreboardOverwrite, buildLoadMatchPatch, buildLoadMatchPatchRacket, deriveRacketResultConfig, buildResultFromConfig, computeMatchSignature, useLiveFixtureIds, useLiveScoreboardConfigs, findDuplicateResult, formatLate, parseScheduledDateTime } from '../utils/scoreboardSnapshot';
-import { pushTournamentNow, computePushDiff, pushResultsOnly, pullResultsOnly, localizeTournamentLogos, type PushDiffItem } from '../lib/cloudSync';
+import { pushTournamentNow, pullTournamentNow, computePushDiff, pushResultsOnly, pullResultsOnly, localizeTournamentLogos, type PushDiffItem } from '../lib/cloudSync';
 import { simplifyPlayerName } from '../lib/simpleName';
 import { computeMatchNumbers, useMatchNumbers } from '../utils/matchNumber';
 import { sortResults, RESULT_SORT_LABELS, type ResultSortMode } from '../utils/resultSort';
@@ -8090,6 +8090,27 @@ export function TournamentManager({ onClose }: Props) {
     if (id) await doPush(id);
   };
 
+  // Manual "pull now" — mirrors pushNowState above, but with no diff-confirm
+  // step: a pull only ever overwrites LOCAL state with the cloud's copy, so
+  // there's nothing on the cloud at risk of being clobbered the way a push
+  // risks another venue's un-pulled change. The operator pressing this is
+  // explicitly asking for the cloud's current version right now.
+  const [pullNowState, setPullNowState] = useState<'idle' | 'pulling' | 'done' | 'error'>('idle');
+  const [pullNowError, setPullNowError] = useState('');
+  const handlePullNow = async (tournamentId: string) => {
+    setPullNowState('pulling');
+    setPullNowError('');
+    const result = await pullTournamentNow(tournamentId);
+    if (result.ok) {
+      setPullNowState('done');
+      setTimeout(() => setPullNowState('idle'), 1500);
+    } else {
+      setPullNowState('error');
+      setPullNowError(result.error ?? 'Pull failed');
+      setTimeout(() => setPullNowState('idle'), 3000);
+    }
+  };
+
   // "Load Shared Event"/"Enter Sharing Key" confirmation — see
   // LoadEventDiffModal. Always shown (unlike handlePushNow above, which
   // skips its own dialog when there's nothing to show) since the whole point
@@ -8105,15 +8126,25 @@ export function TournamentManager({ onClose }: Props) {
     setEventLinkDiff(diff);
     setCheckingEventLink(false);
   };
-  const confirmEventLink = () => {
-    if (pendingEventLink) {
-      updateTournament(pendingEventLink.tournamentId, {
-        eventId: pendingEventLink.event.id, eventName: pendingEventLink.event.name,
-        cloudSyncEnabled: true, eventShareKey: pendingEventLink.shareKey,
-      });
-    }
+  const confirmEventLink = async () => {
+    const link = pendingEventLink;
     setPendingEventLink(null);
     setEventLinkDiff(null);
+    if (!link) return;
+    updateTournament(link.tournamentId, {
+      eventId: link.event.id, eventName: link.event.name,
+      cloudSyncEnabled: true, eventShareKey: link.shareKey,
+    });
+    // Register this link with the server right away — a cross-venue
+    // shareKey link specifically only starts merging the OTHER vendor's
+    // rows in once a push has told the server about eventShareKey (see
+    // buildPushPayload) — and then immediately pull whatever already
+    // exists for this event, instead of silently waiting on the next
+    // background tick. This is the actual "Load" half of "Load Shared
+    // Event": picking the event used to only attach its id/name locally,
+    // with nothing arriving until the next automatic sync caught up.
+    await pushTournamentNow(link.tournamentId);
+    await pullTournamentNow(link.tournamentId);
   };
   const cancelEventLink = () => { setPendingEventLink(null); setEventLinkDiff(null); };
   const [tab, setTab] = useState<'tournaments' | 'teams' | 'players' | 'schedule' | 'results' | 'rundown' | 'standings' | 'bracket' | 'draw'>('tournaments');
@@ -8561,6 +8592,17 @@ export function TournamentManager({ onClose }: Props) {
                   }</span></button>
                   <button
                     className="tm-btn"
+                    disabled={pullNowState === 'pulling'}
+                    title={pullNowState === 'error' ? pullNowError : "Pull this tournament's fixtures, results and settings from the cloud right now, instead of waiting for the next automatic sync"}
+                    onClick={() => handlePullNow(selected.id)}
+                  ><span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>{
+                    pullNowState === 'pulling' ? <><Hourglass size={14} strokeWidth={2} /> Pulling…</>
+                    : pullNowState === 'done' ? <><Check size={14} strokeWidth={2} /> Pulled</>
+                    : pullNowState === 'error' ? <><AlertTriangle size={14} strokeWidth={2} /> Pull Failed</>
+                    : <><ArrowDown size={14} strokeWidth={2} /> Pull Now</>
+                  }</span></button>
+                  <button
+                    className="tm-btn"
                     disabled={localizeLogosState === 'running'}
                     title={localizeLogosState === 'error' || localizeLogosState === 'done'
                       ? localizeLogosMsg
@@ -8573,6 +8615,12 @@ export function TournamentManager({ onClose }: Props) {
                     : <><ArrowDown size={14} strokeWidth={2} /> Localize Logos</>
                   }</span></button>
                   <EventPicker
+                    defaultName={selected.name}
+                    defaultDateRange={scopedDateRange}
+                    onPick={(ev, shareKey) => handleLoadEvent(selected.id, ev, shareKey)}
+                  />
+                  <EventPicker
+                    triggerMode="share"
                     defaultName={selected.name}
                     defaultDateRange={scopedDateRange}
                     onPick={(ev, shareKey) => handleLoadEvent(selected.id, ev, shareKey)}

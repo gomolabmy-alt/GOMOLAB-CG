@@ -607,6 +607,78 @@ export async function pushTournamentNow(tournamentId: string): Promise<{ ok: boo
   }
 }
 
+/** Manual "pull now" — fetches the cloud's current copy of just THIS
+ *  tournament (plus its matches/results/teams) and applies it locally right
+ *  away, instead of waiting for the next background pull tick. Always does
+ *  a full `since`-less fetch rather than reusing pullAll's own
+ *  `pullWatermark` — an operator pressing this button is explicitly asking
+ *  "give me everything the cloud has for this tournament right now", so it
+ *  must not come back empty just because the background loop's watermark
+ *  already happens to be caught up, and it must not be silently blocked by
+ *  pullAll's own hasUnpushedLocalEdit protection either (that guard exists
+ *  to stop the automatic background tick from clobbering an in-flight local
+ *  edit — a deliberate manual pull is the operator overriding that, the
+ *  same way handlePushNow's diff-confirm lets a manual push override the
+ *  equivalent protection on the push side). Only ever touches rows tagged
+ *  with this one tournamentId — a per-tournament action must not also
+ *  silently refresh every other tournament sharing this account. */
+export async function pullTournamentNow(tournamentId: string): Promise<{ ok: boolean; error?: string }> {
+  const headers = authHeaders();
+  if (!headers) return { ok: false, error: 'Not signed in' };
+  const tournament = useTournamentStore.getState().tournaments.find(t => t.id === tournamentId);
+  if (!tournament) return { ok: false, error: 'Tournament not found' };
+
+  useCloudSyncStatus.getState().setPulling(true);
+  try {
+    const res = await fetch(`${API_BASE}/api/desktop/scoring/pull?since=`, { headers });
+    if (!res.ok) {
+      const error = `Pull failed (${res.status})`;
+      useCloudSyncStatus.getState().setLastError(error);
+      return { ok: false, error };
+    }
+    const body: {
+      tournaments?: { id: string; name: string; sport: string; data: any; foreign?: boolean }[];
+      matches?: { id: string; tournamentId: string; venueLabel?: string; data: any }[];
+      results?: { id: string; tournamentId: string; venueLabel?: string; data: any }[];
+      teams?: { id: string; tournamentId: string; venueLabel?: string; data: any }[];
+    } = await res.json();
+
+    for (const rt of (body.tournaments ?? []).filter(t => t.id === tournamentId)) {
+      // Partial merge via updateTournament preserves cloudSyncEnabled, same
+      // as pullAll — a device's own opt-out is never silently overwritten.
+      useTournamentStore.getState().updateTournament(rt.id, rt.data);
+      lastPushedTournament.set(rt.id, recordKey(undefined, rt.data));
+    }
+    for (const rm of (body.matches ?? []).filter(m => m.tournamentId === tournamentId)) {
+      const incoming: ScheduledMatch = { ...rm.data, id: rm.id, tournamentId: rm.tournamentId, venueLabel: rm.venueLabel };
+      useMatchScheduleStore.setState(s => ({ matches: upsertById(s.matches, incoming).sort(sortMatches) }));
+      lastPushedMatch.set(rm.id, recordKey(rm.venueLabel, rm.data));
+      lastSyncedRawMatch.set(rm.id, recordKey(rm.venueLabel, incoming));
+    }
+    for (const rr of (body.results ?? []).filter(r => r.tournamentId === tournamentId)) {
+      const incoming: SavedMatchResult = { ...rr.data, id: rr.id, tournamentId: rr.tournamentId, venueLabel: rr.venueLabel };
+      useMatchResultsStore.setState(s => ({ results: upsertById(s.results, incoming) }));
+      lastPushedResult.set(rr.id, recordKey(rr.venueLabel, rr.data));
+      lastSyncedRawResult.set(rr.id, recordKey(rr.venueLabel, incoming));
+    }
+    useMatchResultsStore.getState().dedupeBySourceSchedule();
+    for (const rtm of (body.teams ?? []).filter(tm => tm.tournamentId === tournamentId)) {
+      const incoming: SavedTeam = { ...rtm.data, id: rtm.id, tournamentId: rtm.tournamentId };
+      useTeamDbStore.setState(s => ({ teams: upsertById(s.teams, incoming) }));
+      lastPushedTeam.set(rtm.id, recordKey(rtm.venueLabel, rtm.data));
+      lastSyncedRawTeam.set(rtm.id, recordKey(rtm.venueLabel, incoming));
+    }
+    useCloudSyncStatus.getState().setLastError(null);
+    return { ok: true };
+  } catch {
+    const error = 'Network error — check your connection';
+    useCloudSyncStatus.getState().setLastError(error);
+    return { ok: false, error };
+  } finally {
+    useCloudSyncStatus.getState().setPulling(false);
+  }
+}
+
 /** Manual "results only" push — sends just this tournament's saved results
  *  (with their own logo dedup/match-number labelling), leaving matches,
  *  teams and tournament settings completely untouched either locally or on

@@ -33,6 +33,17 @@ interface Props {
    *  so that's always left blank/required). */
   defaultName?: string;
   defaultDateRange?: { start: string; end: string };
+  /** 'load' (default): the button reads "Load Shared Event" and opens
+   *  straight into the browse-this-account's-events list, with creating a
+   *  new event as one option buried further in (for attaching to something
+   *  that already exists elsewhere — the common case for joining a shared
+   *  event someone else set up).
+   *  'share': the button reads "Share to Cloud" and skips the list
+   *  entirely, opening directly into the create-new-event form — for a
+   *  tournament that doesn't exist on the cloud yet and the operator just
+   *  wants to publish it. Functionally identical past that point (same
+   *  submitCreate -> onPick call); only which screen opens first differs. */
+  triggerMode?: 'load' | 'share';
 }
 
 function fmtDate(iso?: string) {
@@ -51,7 +62,7 @@ function todayStr() {
 // tournament to a real, shareable event — same portal-popup convention as
 // TeamPicker/MatchSchedulePicker. Also offers creating a brand new event
 // directly from here, for when nothing to load exists yet.
-export function EventPicker({ onPick, defaultName, defaultDateRange }: Props) {
+export function EventPicker({ onPick, defaultName, defaultDateRange, triggerMode = 'load' }: Props) {
   const token = useAuthStore(s => s.token);
   const [open, setOpen] = useState(false);
   const [mode, setMode] = useState<'list' | 'create' | 'key'>('list');
@@ -107,9 +118,13 @@ export function EventPicker({ onPick, defaultName, defaultDateRange }: Props) {
         const r = anchorRef.current.getBoundingClientRect();
         setPos({ left: r.left, top: r.bottom + 6 });
       }
-      setMode('list');
       setKeyInput(''); setKeyError(null); setKeyFound(null);
-      loadEvents();
+      if (triggerMode === 'share') {
+        startCreate();
+      } else {
+        setMode('list');
+        loadEvents();
+      }
     }
     setOpen(v => !v);
   };
@@ -193,8 +208,19 @@ export function EventPicker({ onPick, defaultName, defaultDateRange }: Props) {
 
   return (
     <>
-      <button ref={anchorRef} className="tm-btn" title="Link this tournament to a shared event from event.gomonetwork.com" onClick={toggle}>
-        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}><Link2 size={14} /> Load Shared Event</span>
+      <button
+        ref={anchorRef}
+        className="tm-btn"
+        title={triggerMode === 'share'
+          ? 'Publish this tournament to event.gomonetwork.com as a new shared event'
+          : 'Link this tournament to a shared event from event.gomonetwork.com'}
+        onClick={toggle}
+      >
+        {triggerMode === 'share' ? (
+          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}><Cloud size={14} /> Share to Cloud</span>
+        ) : (
+          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}><Link2 size={14} /> Load Shared Event</span>
+        )}
       </button>
       {open && pos && createPortal(
         <div ref={popupRef} className="event-picker-popup" style={{ position: 'fixed', left: pos.left, top: pos.top, zIndex: 10000 }}>
@@ -299,7 +325,11 @@ export function EventPicker({ onPick, defaultName, defaultDateRange }: Props) {
               </label>
               {saveError && <div className="event-picker-empty">{saveError}</div>}
               <div className="event-picker-form-actions">
-                <button className="tm-btn" onClick={() => setMode('list')} disabled={saving}><span style={{ display: 'inline-flex', alignItems: 'center', gap: 2 }}><ChevronLeft size={14} /> Back</span></button>
+                {triggerMode === 'share' ? (
+                  <button className="tm-btn" onClick={() => setOpen(false)} disabled={saving}>Cancel</button>
+                ) : (
+                  <button className="tm-btn" onClick={() => setMode('list')} disabled={saving}><span style={{ display: 'inline-flex', alignItems: 'center', gap: 2 }}><ChevronLeft size={14} /> Back</span></button>
+                )}
                 <button className="tm-btn tm-btn--cloud-active" onClick={submitCreate} disabled={!canSave || saving}>
                   {saving ? 'Creating…' : 'Create & Link'}
                 </button>
