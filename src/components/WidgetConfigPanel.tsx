@@ -1947,6 +1947,10 @@ export function WidgetConfigPanel({ widget, onClose, pagesOverride, actionsOverr
           fieldHeadCoachNameA?: string; fieldHeadCoachPositionA?: string;
           fieldHeadCoachNameB?: string; fieldHeadCoachPositionB?: string;
           fieldGamesWonA?: string; fieldGamesWonB?: string;
+          /** Sepaktakraw "Team Event (Regu)" only — regu-matches won within
+           *  the current team tie (config.regusWonA/B), distinct from
+           *  fieldGamesWonA/B's sets-within-the-current-regu-match. */
+          fieldRegusWonA?: string; fieldRegusWonB?: string;
           fieldSetLabel?: string; setScorePrefix?: string;
           fieldVenue?: string; fieldDate?: string; fieldTime?: string; fieldCategory?: string; fieldGroup?: string; fieldSport?: string;
           mergedDetailsPrefix?: string; mergedDetailsParts?: string[]; mergedDetailsSeparator?: string;
@@ -1998,6 +2002,7 @@ export function WidgetConfigPanel({ widget, onClose, pagesOverride, actionsOverr
                 fieldTeamAShort: cfg.fieldTeamAShort, fieldTeamBShort: cfg.fieldTeamBShort,
                 fieldTeamALogo: cfg.fieldTeamALogo, fieldTeamBLogo: cfg.fieldTeamBLogo,
                 fieldGamesWonA: cfg.fieldGamesWonA, fieldGamesWonB: cfg.fieldGamesWonB,
+                fieldRegusWonA: cfg.fieldRegusWonA, fieldRegusWonB: cfg.fieldRegusWonB,
                 fieldSetLabel: cfg.fieldSetLabel, setScorePrefix: cfg.setScorePrefix,
                 fieldVenue: cfg.fieldVenue, fieldDate: cfg.fieldDate, fieldTime: cfg.fieldTime,
                 fieldCategory: cfg.fieldCategory, fieldGroup: cfg.fieldGroup, fieldSport: cfg.fieldSport,
@@ -2122,6 +2127,12 @@ export function WidgetConfigPanel({ widget, onClose, pagesOverride, actionsOverr
                           </CollapsibleSection>
                           {exactField(t, idx, 'fieldGamesWonA', 'Sets Won A Field', 'SetsWonA.Text')}
                           {exactField(t, idx, 'fieldGamesWonB', 'Sets Won B Field', 'SetsWonB.Text')}
+                          {sport === 'sepaktakraw' && cfg.teamEventOn && (
+                            <>
+                              {exactField(t, idx, 'fieldRegusWonA', 'Regu Wins A Field', 'RegusWonA.Text')}
+                              {exactField(t, idx, 'fieldRegusWonB', 'Regu Wins B Field', 'RegusWonB.Text')}
+                            </>
+                          )}
                           {exactField(t, idx, 'fieldSetLabel', 'Set/Game Label Field', 'SetLabel.Text')}
                           {exactField(t, idx, 'fieldVenue', 'Venue Field', 'Venue.Text')}
                           {exactField(t, idx, 'fieldDate', 'Date Field', 'Date.Text')}
@@ -5435,6 +5446,41 @@ export function WidgetConfigPanel({ widget, onClose, pagesOverride, actionsOverr
           allInputs,
         )
       );
+
+      case 'preview-monitor': {
+        const source: 'program' | 'preview' | 'input' = cfg.source ?? 'program';
+        return renderTabbed(
+          <>
+            <Field label="Source">
+              <CustomBox>
+                <select className="field-input" value={source} onChange={e => up({ source: e.target.value })}>
+                  <option value="program">Program (full mixed output)</option>
+                  <option value="preview">Preview (whatever's selected)</option>
+                  <option value="input">One specific input</option>
+                </select>
+              </CustomBox>
+            </Field>
+            <Field label="Refresh Rate">
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                <input type="number" className="field-input" style={{ width: 80 }} min={250} step={250}
+                  value={cfg.refreshMs ?? 1000} onChange={e => up({ refreshMs: Math.max(250, parseInt(e.target.value, 10) || 1000) })} />
+                <span className="app-settings-hint" style={{ margin: 0 }}>ms — a still image, not video; vMix has to actually render each snapshot, so lower than ~250ms adds real load for no visible benefit.</span>
+              </div>
+            </Field>
+            <Field label="Show Label">
+              <ToggleCard checked={cfg.showLabel !== false} onChange={v => up({ showLabel: v })} />
+            </Field>
+          </>,
+          source === 'input' ? renderInputPicker(
+            'Input',
+            cfg.inputKey ?? '',
+            cfg.inputTitle,
+            (key, title) => up({ inputKey: key, inputTitle: title }),
+            undefined,
+            allInputs,
+          ) : <p className="app-settings-hint" style={{ margin: '4px 2px' }}>Set Source to "One specific input" on the General tab to pick which input this monitors.</p>
+        );
+      }
 
       case 'transitions': return renderTabbed(
         <>

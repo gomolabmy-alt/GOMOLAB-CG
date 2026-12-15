@@ -7,7 +7,7 @@ import {
   Hourglass, RotateCcw, ChevronDown, Radio, Trophy, Search, Maximize2, Minimize2,
   Shirt, Lock, Link2, Cloud, Star, Save, Undo2, Award, ArrowRight, ArrowLeftRight,
   ListChecks, Plus, Goal, CircleDot, Flag, Snowflake, Feather, Table2, Disc2, Disc3,
-  Sparkles, Infinity as InfinityIcon, Info, Volleyball,
+  Sparkles, Infinity as InfinityIcon, Info, Volleyball, GitBranch,
 } from 'lucide-react';
 import { invoke } from '@tauri-apps/api/core';
 import { createPortal } from 'react-dom';
@@ -26,8 +26,11 @@ import { ColorPicker } from './ColorPicker';
 import { InputPickerDropdown, FieldPickerDropdown, RUGBY_UNION_INCS, RUGBY_LEAGUE_INCS, CardSelect, ToggleCard, CustomBox, CollapsibleSection } from './WidgetConfigPanel';
 import { QuickButtonsBar } from './QuickButtonsBar';
 import { BracketView } from './BracketView';
+import { ScheduleFlowView } from './ScheduleFlowView';
+import { BracketDrawModal } from './BracketDrawModal';
 import { ConfirmModal } from './ConfirmModal';
 import { ExternalRosterLinkBar, PullPlayersButton } from './ExternalRosterPicker';
+import { useSendToScoreboardConfirm } from './SendToScoreboardConfirm';
 import { periodLabel } from './widgets/TimerWidget';
 import { autoLinkedWidget } from '../lib/autoLink';
 import {
@@ -41,7 +44,7 @@ import { useMatchScheduleStore, type ScheduledMatch } from '../stores/matchSched
 import { useMatchResultsStore, type SavedMatchResult } from '../stores/matchResultsStore';
 import { useRundownStore, sortRundownSegments, deriveRundownStatus, type RundownSegment } from '../stores/rundownStore';
 import { resolveImageUrl, transparentLogoUrl } from '../lib/imageUrl';
-import { guardScoreboardOverwrite, buildLoadMatchPatch, buildLoadMatchPatchRacket, deriveRacketResultConfig, buildResultFromConfig, computeMatchSignature, useLiveFixtureIds, useLiveScoreboardConfigs, findDuplicateResult, formatLate, parseScheduledDateTime } from '../utils/scoreboardSnapshot';
+import { buildLoadMatchPatch, buildLoadMatchPatchRacket, deriveRacketResultConfig, buildResultFromConfig, computeMatchSignature, useLiveFixtureIds, useLiveScoreboardConfigs, findDuplicateResult, formatLate, parseScheduledDateTime } from '../utils/scoreboardSnapshot';
 import { pushTournamentNow, pullTournamentNow, computePushDiff, pushResultsOnly, pullResultsOnly, localizeTournamentLogos, type PushDiffItem } from '../lib/cloudSync';
 import { simplifyPlayerName } from '../lib/simpleName';
 import { computeMatchNumbers, useMatchNumbers } from '../utils/matchNumber';
@@ -1247,6 +1250,23 @@ export function resolveGroupSlots(members: SavedTeam[], slotCount?: number): { s
   return { slots, conflictTeamIds, unpositioned };
 }
 
+// Appended to every destructive delete confirmation (team/fixture/result,
+// single or bulk) for a Cloud Sync-enabled tournament — a delete here isn't
+// just local any more: the next automatic push (silent, no confirmation of
+// its own — see cloudSync.ts's pushAll) sends it as a tombstone that removes
+// the SAME row from the shared cloud database, for every other signed-in
+// device/venue that tournament is open to (multi-venue sync is deliberately
+// NOT scoped by organisation — see requireDesktopSession's own doc comment
+// on the server). The moment of the LOCAL delete decision is the one
+// deliberate, interactive point to warn about that irreversible, shared-wide
+// consequence — the automatic push itself can't pause for a dialog without
+// defeating the realtime sync multi-venue setups depend on.
+function cloudDeleteWarning(tournament: Tournament): string {
+  return tournament.cloudSyncEnabled
+    ? ' Cloud Sync is on for this tournament — this also deletes it from the shared cloud database for every other venue once it syncs.'
+    : '';
+}
+
 // ── Teams tab: teams belonging to the selected tournament (a competition can
 // hold any number of teams — pick 2 of them per fixture in the Schedule tab) ──
 function TeamsPanel({ tournament }: { tournament: Tournament }) {
@@ -1348,7 +1368,8 @@ function TeamsPanel({ tournament }: { tournament: Tournament }) {
   const removeCategory = (name: string) => {
     const { [name]: _removed, ...restLogos } = tournament.categoryLogos ?? {};
     const { [name]: _removedColor, ...restColors } = tournament.categoryColors ?? {};
-    updateTournament(tournamentId, { categories: categories.filter(c => c !== name), categoryLogos: restLogos, categoryColors: restColors });
+    const { [name]: _removedFormat, ...restFormats } = tournament.categoryMatchFormat ?? {};
+    updateTournament(tournamentId, { categories: categories.filter(c => c !== name), categoryLogos: restLogos, categoryColors: restColors, categoryMatchFormat: restFormats });
     for (const t of teams) {
       if (t.category === name) updateTeam(t.id, { category: undefined });
     }
@@ -1363,12 +1384,14 @@ function TeamsPanel({ tournament }: { tournament: Tournament }) {
     if (!name || name === oldName || categories.includes(name)) return;
     const { [oldName]: movedLogo, ...restLogos } = tournament.categoryLogos ?? {};
     const { [oldName]: movedColor, ...restColors } = tournament.categoryColors ?? {};
+    const { [oldName]: movedFormat, ...restFormats } = tournament.categoryMatchFormat ?? {};
     updateTournament(tournamentId, {
       categories: categories.map(c => c === oldName ? name : c),
       groups: (tournament.groups ?? []).map(g => g.category === oldName ? { ...g, category: name } : g),
       pots: (tournament.pots ?? []).map(p => p.category === oldName ? { ...p, category: name } : p),
       categoryLogos: movedLogo ? { ...restLogos, [name]: movedLogo } : restLogos,
       categoryColors: movedColor ? { ...restColors, [name]: movedColor } : restColors,
+      categoryMatchFormat: movedFormat ? { ...restFormats, [name]: movedFormat } : restFormats,
     });
     for (const t of teams) {
       if (t.category === oldName) updateTeam(t.id, { category: name });
@@ -1433,6 +1456,32 @@ function TeamsPanel({ tournament }: { tournament: Tournament }) {
               value={tournament.categoryColors?.[c] ?? '#3498db'}
               onChange={color => updateTournament(tournamentId, { categoryColors: { ...tournament.categoryColors, [c]: color } })}
             />
+            {tournament.sport === 'sepaktakraw' && (
+              <>
+                <select
+                  className="tm-input"
+                  style={{ width: 92, fontSize: 11 }}
+                  title="Default match format for this category — applied automatically whenever a match from it is loaded into a Racket Scoreboard widget (the operator can still flip that board's own toggle afterward)."
+                  value={tournament.categoryMatchFormat?.[c]?.teamEventOn ? 'team' : 'regu'}
+                  onClick={e => e.stopPropagation()}
+                  onChange={e => updateTournament(tournamentId, { categoryMatchFormat: { ...tournament.categoryMatchFormat, [c]: { ...tournament.categoryMatchFormat?.[c], teamEventOn: e.target.value === 'team' } } })}
+                >
+                  <option value="regu">Regu</option>
+                  <option value="team">Team Regu</option>
+                </select>
+                {tournament.categoryMatchFormat?.[c]?.teamEventOn && (
+                  <input
+                    type="number" min={1}
+                    className="tm-input"
+                    style={{ width: 36, fontSize: 11 }}
+                    title="Regu wins needed"
+                    value={tournament.categoryMatchFormat?.[c]?.regusToWin ?? 2}
+                    onClick={e => e.stopPropagation()}
+                    onChange={e => updateTournament(tournamentId, { categoryMatchFormat: { ...tournament.categoryMatchFormat, [c]: { ...tournament.categoryMatchFormat?.[c], regusToWin: Math.max(1, parseInt(e.target.value, 10) || 2) } } })}
+                  />
+                )}
+              </>
+            )}
             {categoryEditMode ? (
               <input
                 className="tm-group-chip-input tm-group-chip-input--lg"
@@ -1616,7 +1665,7 @@ function TeamsPanel({ tournament }: { tournament: Tournament }) {
       {deleteTeamTarget && (
         <ConfirmModal
           title="Delete team?"
-          message={`This removes "${deleteTeamTarget.name}" from the team database, including its logo, short name, and roster. Fixtures/results that already reference it keep their own saved copy of the name/score, but won't link back to this team anymore.`}
+          message={`This removes "${deleteTeamTarget.name}" from the team database, including its logo, short name, and roster. Fixtures/results that already reference it keep their own saved copy of the name/score, but won't link back to this team anymore.${cloudDeleteWarning(tournament)}`}
           confirmLabel="Delete"
           danger
           onConfirm={() => { deleteTeam(deleteTeamTarget.id); setDeleteTeamTarget(null); }}
@@ -2918,7 +2967,7 @@ export interface BracketBrokenRef {
 // Placing") are excluded from the gap chain entirely — they're siblings
 // fed by a shared round, not a strict doubling sequence, so comparing their
 // sizes against a neighboring stage would misfire.
-function findBracketFlowIssues(matches: ScheduledMatch[]): { gaps: BracketFlowGap[]; brokenRefs: BracketBrokenRef[] } {
+export function findBracketFlowIssues(matches: ScheduledMatch[]): { gaps: BracketFlowGap[]; brokenRefs: BracketBrokenRef[] } {
   const byTierThenStage = new Map<string, Map<string, ScheduledMatch[]>>();
   const allLabels = new Set<string>();
   for (const m of matches) {
@@ -3234,6 +3283,7 @@ function SchedulePanel({ tournament, activeCategory, editMode }: {
     [pages]
   );
   const liveFixtureIds = useLiveFixtureIds();
+  const { requestSend, modal: sendConfirmModal } = useSendToScoreboardConfirm();
   const sendToScoreboard = (m: typeof matches[number], targetId: string) => {
     const allWidgets = pages.flatMap(p => p.widgets);
     const target = allWidgets.find(w => w.id === targetId);
@@ -3241,20 +3291,21 @@ function SchedulePanel({ tournament, activeCategory, editMode }: {
     const isRacket = target.type === 'racket-scoreboard';
     const targetTimerCfg = autoLinkedWidget(pages, target.id, target.config.linkedTimerWidgetId, 'timer')?.config;
     const guardCfg = isRacket ? deriveRacketResultConfig(target.config) : target.config;
-    if (!guardScoreboardOverwrite(guardCfg, addResult, targetTimerCfg)) return;
-    // Group-stage fixture + the tournament's own "Play Full Sets in Group
-    // Stage" setting (RacketSportSettings.forceFullSetsInGroupStage) =
-    // force every set to be played out, so standings have a full set-score
-    // record to rank ties on — a knockout fixture never gets this, no
-    // matter what the setting is, since there's nothing to rank there.
-    const rsGroup = (tournament.settings ?? SPORT_DEFAULTS[tournament.sport]).racketScoring ?? SPORT_DEFAULTS[tournament.sport].racketScoring;
-    const isGroupStage = isRacket && !extractKnockoutStage(m) && m.group !== '3rd Place';
-    updateWidgetConfig(target.id, isRacket
-      ? buildLoadMatchPatchRacket(m, { forceFullSets: isGroupStage && !!rsGroup?.forceFullSetsInGroupStage, gamesToWin: rsGroup?.gamesToWin })
-      : buildLoadMatchPatch(m));
-    // A new match starting means the previous one's clock shouldn't carry over.
-    if (target.config.linkedTimerWidgetId) resetWidgetTimer(target.config.linkedTimerWidgetId);
-    markSent(m.id);
+    requestSend(guardCfg, targetTimerCfg, () => {
+      // Group-stage fixture + the tournament's own "Play Full Sets in Group
+      // Stage" setting (RacketSportSettings.forceFullSetsInGroupStage) =
+      // force every set to be played out, so standings have a full set-score
+      // record to rank ties on — a knockout fixture never gets this, no
+      // matter what the setting is, since there's nothing to rank there.
+      const rsGroup = (tournament.settings ?? SPORT_DEFAULTS[tournament.sport]).racketScoring ?? SPORT_DEFAULTS[tournament.sport].racketScoring;
+      const isGroupStage = isRacket && !extractKnockoutStage(m) && m.group !== '3rd Place';
+      updateWidgetConfig(target.id, isRacket
+        ? buildLoadMatchPatchRacket(m, { forceFullSets: isGroupStage && !!rsGroup?.forceFullSetsInGroupStage, gamesToWin: rsGroup?.gamesToWin, categoryFormat: tournament.categoryMatchFormat?.[m.category ?? ''] })
+        : buildLoadMatchPatch(m));
+      // A new match starting means the previous one's clock shouldn't carry over.
+      if (target.config.linkedTimerWidgetId) resetWidgetTimer(target.config.linkedTimerWidgetId);
+      markSent(m.id);
+    });
   };
   const scopedTeams = useMemo(
     () => allTeams.filter(t => t.tournamentId === tournament.id),
@@ -3655,6 +3706,7 @@ function SchedulePanel({ tournament, activeCategory, editMode }: {
       </div>
 
       <TierMismatchBanner mismatches={tierMismatches} matchNumbers={matchNumbers} onFix={fixTierMismatch} />
+      {sendConfirmModal}
 
       <div className="tm-groups-bar" style={{ marginBottom: 12 }}>
         <span className="tm-groups-label">Sort by:</span>
@@ -3808,7 +3860,7 @@ function SchedulePanel({ tournament, activeCategory, editMode }: {
             style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}
             label={<><Trash2 size={14} strokeWidth={2} /> Delete {selectedIds.size}</>}
             confirmLabel="Delete"
-            message={`Delete ${selectedIds.size} selected fixture${selectedIds.size !== 1 ? 's' : ''}?`}
+            message={`Delete ${selectedIds.size} selected fixture${selectedIds.size !== 1 ? 's' : ''}?${cloudDeleteWarning(tournament)}`}
             onConfirm={deleteSelected}
           />
           <button className="tm-io-btn" onClick={deselectAll}>Clear Selection</button>
@@ -4159,7 +4211,7 @@ function SchedulePanel({ tournament, activeCategory, editMode }: {
       {stopTarget && (
         <ConfirmModal
           title="Revert to not started?"
-          message={'This fixture has a saved result already. Reverting to "Game Not Started Yet" will remove that result and mark the fixture as not sent.'}
+          message={`This fixture has a saved result already. Reverting to "Game Not Started Yet" will remove that result and mark the fixture as not sent.${cloudDeleteWarning(tournament)}`}
           confirmLabel="Revert & Remove Result"
           danger
           onConfirm={() => { deleteResult(stopTarget.resultId!); unmarkSent(stopTarget.matchId); setStopTarget(null); }}
@@ -4169,7 +4221,7 @@ function SchedulePanel({ tournament, activeCategory, editMode }: {
       {pendingGenerate && (
         <ConfirmModal
           title="Replace existing schedule?"
-          message={`This category already has ${pendingGenerate.existingIds.length} fixture${pendingGenerate.existingIds.length === 1 ? '' : 's'} — generating a new schedule will remove ${pendingGenerate.existingIds.length === 1 ? 'it' : 'all of them'} and replace with the newly generated ${pendingGenerate.fixtures.length} fixture${pendingGenerate.fixtures.length === 1 ? '' : 's'}.${pendingGenerate.existingWithResults > 0 ? ` ${pendingGenerate.existingWithResults} of the existing fixture${pendingGenerate.existingWithResults === 1 ? '' : 's'} already ${pendingGenerate.existingWithResults === 1 ? 'has' : 'have'} a saved result — the result${pendingGenerate.existingWithResults === 1 ? '' : 's'} will be kept, just no longer linked to a fixture on the schedule.` : ''} This can be undone right after with Undo.`}
+          message={`This category already has ${pendingGenerate.existingIds.length} fixture${pendingGenerate.existingIds.length === 1 ? '' : 's'} — generating a new schedule will remove ${pendingGenerate.existingIds.length === 1 ? 'it' : 'all of them'} and replace with the newly generated ${pendingGenerate.fixtures.length} fixture${pendingGenerate.fixtures.length === 1 ? '' : 's'}.${pendingGenerate.existingWithResults > 0 ? ` ${pendingGenerate.existingWithResults} of the existing fixture${pendingGenerate.existingWithResults === 1 ? '' : 's'} already ${pendingGenerate.existingWithResults === 1 ? 'has' : 'have'} a saved result — the result${pendingGenerate.existingWithResults === 1 ? '' : 's'} will be kept, just no longer linked to a fixture on the schedule.` : ''} This can be undone right after with Undo.${cloudDeleteWarning(tournament)}`}
           confirmLabel="Replace Schedule"
           danger
           onConfirm={() => { clearMatches(pendingGenerate.existingIds); applyGeneratedFixtures(pendingGenerate.fixtures); setPendingGenerate(null); }}
@@ -4188,7 +4240,7 @@ function SchedulePanel({ tournament, activeCategory, editMode }: {
       {deleteFixtureTarget && (
         <ConfirmModal
           title="Delete fixture?"
-          message={`This removes "${deleteFixtureTarget.teamAName} vs ${deleteFixtureTarget.teamBName || 'TBD'}" from the schedule permanently. This can't be undone.`}
+          message={`This removes "${deleteFixtureTarget.teamAName} vs ${deleteFixtureTarget.teamBName || 'TBD'}" from the schedule permanently. This can't be undone.${cloudDeleteWarning(tournament)}`}
           confirmLabel="Delete"
           danger
           onConfirm={() => { deleteMatch(deleteFixtureTarget.id); setDeleteFixtureTarget(null); }}
@@ -5060,7 +5112,7 @@ function ResultsPanel({ tournament }: { tournament: Tournament }) {
       {deleteResultTarget && (
         <ConfirmModal
           title="Delete result?"
-          message={`This permanently removes the saved result for "${deleteResultTarget.teamAName} vs ${deleteResultTarget.teamBName}" (${deleteResultTarget.scoreA}–${deleteResultTarget.scoreB}), including its score log and cards. This can't be undone.`}
+          message={`This permanently removes the saved result for "${deleteResultTarget.teamAName} vs ${deleteResultTarget.teamBName}" (${deleteResultTarget.scoreA}–${deleteResultTarget.scoreB}), including its score log and cards. This can't be undone.${cloudDeleteWarning(tournament)}`}
           confirmLabel="Delete"
           danger
           onConfirm={() => { deleteResult(deleteResultTarget.id); setDeleteResultTarget(null); }}
@@ -5810,8 +5862,14 @@ function BracketPanel({ tournament, activeCategory }: { tournament: Tournament; 
   const { teams: allTeams } = useTeamDbStore();
   const categories = tournament.categories ?? [];
   const category = activeCategory;
+  const settings = tournament.settings ?? SPORT_DEFAULTS[tournament.sport];
   const [selectedTeamName, setSelectedTeamName] = useState<string | null>(null);
   const [activeTier, setActiveTier] = useState<string | undefined>(undefined);
+  // 'flow' shows the WHOLE category's Pools -> Knockout -> Placements as one
+  // connected diagram (every tier at once, not one tab at a time) — see
+  // ScheduleFlowView's own doc comment. Local to this tab, never persisted.
+  const [viewMode, setViewMode] = useState<'bracket' | 'flow'>('bracket');
+  const [showDrawModal, setShowDrawModal] = useState(false);
   const matchNumbers = useMatchNumbers();
   const fixTierMismatch = (id: string, tier: string | undefined) => updateMatch(id, { tier });
   // Same detector the Schedule tab's banner uses (see findTierMismatches) —
@@ -5881,6 +5939,13 @@ function BracketPanel({ tournament, activeCategory }: { tournament: Tournament; 
   // selectable chips themselves — only the pure tier names are — but its
   // matches are still picked up below whenever either paired tier is active.
   const tiers = useMemo(() => {
+    // A standalone round-robin stage (e.g. "13th-15th Placing" among 3
+    // teams) stores that SAME text on its own `tier` field too, with no
+    // real Cup/Plate/Bowl/Shield tier of its own — it's for whoever didn't
+    // qualify for any real tier at all, so it gets its OWN selectable tab
+    // here (not excluded), showing just that one standalone column with
+    // nothing else on it — correct and expected for a tab that exists
+    // purely for this one placement decider, not a sign anything's broken.
     const set = new Set(categoryMatches.map(m => m.tier).filter((t): t is string => !!t && !t.includes('/')));
     return Array.from(set).sort((a, b) => tierRank(a) - tierRank(b));
   }, [categoryMatches]);
@@ -5892,16 +5957,7 @@ function BracketPanel({ tournament, activeCategory }: { tournament: Tournament; 
 
   const matches = useMemo(
     () => tiers.length > 0
-      ? categoryMatches.filter(m => {
-          // A standalone, non-power-of-2 placement stage (e.g. "13th-15th
-          // Placing" among 3 teams) doesn't belong to any one tier — it's
-          // for whoever didn't qualify for Cup/Plate/Bowl/Shield at all —
-          // so it stays visible no matter which tier tab is active,
-          // instead of only ever showing under one arbitrary tab (or none).
-          const stage = extractKnockoutStage(m);
-          if (stage && !isPow2Stage(knockoutStageSize(stage))) return true;
-          return m.tier === activeTier || (!!m.tier?.includes('/') && m.tier.split('/').includes(activeTier ?? ''));
-        })
+      ? categoryMatches.filter(m => m.tier === activeTier || (!!m.tier?.includes('/') && m.tier.split('/').includes(activeTier ?? '')))
       : categoryMatches,
     [categoryMatches, tiers.length, activeTier]
   );
@@ -5916,6 +5972,41 @@ function BracketPanel({ tournament, activeCategory }: { tournament: Tournament; 
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [allMatches, tournament.id, category, categories.length, tiers.length, activeTier]
   );
+
+  // A standalone placement round-robin (e.g. "13th-15th Placing" among 3
+  // teams) has no bracket progression to show a winner of — the thing
+  // that actually matters there is the FINAL RANKING once its matches are
+  // (partially or fully) played, same as a pool's own Standings table.
+  // Reuses computeStandings directly rather than re-deriving sort order —
+  // built from synthetic SavedTeam-shaped rows (the real Team DB entry
+  // isn't needed, just the identity each match already carries) since
+  // these teams were never necessarily drawn into a Draw-tab group of
+  // their own. Only ever shown for a tab whose tier IS a placement label
+  // (see the render below) — every other tier still shows the normal
+  // bracket tree instead.
+  const placementStandings = useMemo(() => {
+    if (!activeTier || !isPlacementRoundLabel(activeTier)) return null;
+    const range = placementRoundRange(activeTier);
+    if (!range) return null;
+    const teamMap = new Map<string, SavedTeam>();
+    for (const m of matches) {
+      for (const side of ['A', 'B'] as const) {
+        const id = side === 'A' ? m.teamAId : m.teamBId;
+        const name = side === 'A' ? m.teamAName : m.teamBName;
+        const shortName = side === 'A' ? m.teamAShortName : m.teamBShortName;
+        const color = side === 'A' ? m.teamAColor : m.teamBColor;
+        const logo = side === 'A' ? m.teamALogo : m.teamBLogo;
+        if (!name || isPlaceholderTeamName(name)) continue; // not decided yet
+        const key = id ?? name;
+        if (!teamMap.has(key)) teamMap.set(key, { id: key, name, shortName, color, logo, players: [] });
+      }
+    }
+    if (teamMap.size === 0) return null;
+    const matchIds = new Set(matches.map(m => m.id));
+    const relevantResults = allResults.filter(r => r.tournamentId === tournament.id && r.sourceScheduleId && matchIds.has(r.sourceScheduleId));
+    const rows = computeStandings(Array.from(teamMap.values()), relevantResults, settings, tournament.sport);
+    return rows.map((row, i) => ({ ...row, place: range.lo + i }));
+  }, [activeTier, matches, allResults, tournament.id, settings, tournament.sport]);
 
   // Candidate teams for a manual winner/runner-up pick (see
   // ScheduledMatch.knockoutManualFill) — every real team currently sitting
@@ -5980,6 +6071,20 @@ function BracketPanel({ tournament, activeCategory }: { tournament: Tournament; 
     const maxSize = categoryPools.length ? Math.max(...categoryPools.map(p => p.size)) : 0;
     return maxSize > 0 ? buildKnockoutSlotCandidates(categoryPools, maxSize).map(c => c.name) : [];
   }, [categoryPools]);
+
+  // Flow View's own scoping (see ScheduleFlowView) — this category's teams
+  // and pool-stage results, same category-only scope every other lookup in
+  // this panel already uses, filtered the same way StandingsPanel does
+  // (isPoolStageResult, so a later bracket rematch between two pool-mates
+  // never double-counts toward their group standings).
+  const categoryTeams = useMemo(
+    () => allTeams.filter(t => t.tournamentId === tournament.id && (categories.length === 0 || t.category === category)),
+    [allTeams, tournament.id, category, categories.length]
+  );
+  const categoryResults = useMemo(
+    () => allResults.filter(r => r.tournamentId === tournament.id).filter(isPoolStageResult),
+    [allResults, tournament.id]
+  );
 
   // Inserts a new round BEFORE today's first/earliest stage (e.g. a
   // Quarterfinal before an existing Semifinal) — for when the generator was
@@ -6091,6 +6196,12 @@ function BracketPanel({ tournament, activeCategory }: { tournament: Tournament; 
   // the check itself) so a gap in one category/tier's chain is never
   // confused with an unrelated one elsewhere.
   const flowIssues = useMemo(() => findBracketFlowIssues(matches), [matches]);
+  // Same check, but across EVERY tier at once (categoryMatches, not the
+  // tier-filtered `matches` above) — Flow View shows the whole category
+  // simultaneously, so its banner needs every tier's gaps/broken refs
+  // together, not just whichever tier tab happened to be active before
+  // switching into Flow mode.
+  const wholeCategoryFlowIssues = useMemo(() => findBracketFlowIssues(categoryMatches), [categoryMatches]);
 
   // Inserts the ONE missing round between two stages that are otherwise
   // directly (and wrongly) adjacent in the schedule — e.g. Quarterfinal and
@@ -6104,11 +6215,18 @@ function BracketPanel({ tournament, activeCategory }: { tournament: Tournament; 
   // auto-advance effect picks it up with no further plumbing. Mirrors
   // addRoundBefore above closely, just connecting into an EXISTING larger
   // stage's real winners instead of operator-picked group ranks, since
-  // there's already a real round providing them here.
+  // there's already a real round providing them here. Filters from
+  // categoryMatches (every tier), not the tier-filtered `matches` — a gap
+  // reported by wholeCategoryFlowIssues (Flow View) can belong to a tier
+  // that isn't the currently active tab, so `matches` would filter it down
+  // to nothing; categoryMatches, narrowed by gap.tier itself right below,
+  // gives the identical result `matches` would have for the normal
+  // per-tier Bracket view anyway (its gap's tier always equals activeTier
+  // there), so this is a strict generalization, not a behavior change.
   const insertMissingStage = (gap: BracketFlowGap) => {
-    const largerMatches = matches.filter(m => extractKnockoutStage(m) === gap.largerStage && (m.tier ?? '') === (gap.tier ?? ''))
+    const largerMatches = categoryMatches.filter(m => extractKnockoutStage(m) === gap.largerStage && (m.tier ?? '') === (gap.tier ?? ''))
       .sort((a, b) => bareStageLabel(a).localeCompare(bareStageLabel(b), undefined, { numeric: true }));
-    const smallerMatches = matches.filter(m => extractKnockoutStage(m) === gap.smallerStage && (m.tier ?? '') === (gap.tier ?? ''))
+    const smallerMatches = categoryMatches.filter(m => extractKnockoutStage(m) === gap.smallerStage && (m.tier ?? '') === (gap.tier ?? ''))
       .sort((a, b) => bareStageLabel(a).localeCompare(bareStageLabel(b), undefined, { numeric: true }));
     if (largerMatches.length < 2 || smallerMatches.length === 0) return;
     const refMatch = smallerMatches[0];
@@ -6143,8 +6261,35 @@ function BracketPanel({ tournament, activeCategory }: { tournament: Tournament; 
   return (
     <div className="tm-win-content" style={{ padding: 16, overflow: 'auto' }}>
       <TierMismatchBanner mismatches={tierMismatches} matchNumbers={matchNumbers} onFix={fixTierMismatch} />
-      <BracketFlowBanner gaps={flowIssues.gaps} brokenRefs={flowIssues.brokenRefs} matchNumbers={matchNumbers} allMatches={allMatches} onCreateMissingRound={insertMissingStage} />
-      {tiers.length > 1 && (
+      <BracketFlowBanner
+        gaps={viewMode === 'flow' ? wholeCategoryFlowIssues.gaps : flowIssues.gaps}
+        brokenRefs={viewMode === 'flow' ? wholeCategoryFlowIssues.brokenRefs : flowIssues.brokenRefs}
+        matchNumbers={matchNumbers} allMatches={allMatches} onCreateMissingRound={insertMissingStage}
+      />
+      <div className="tm-scope-cat-bar" style={{ marginBottom: 12 }}>
+        <button
+          className={`tm-scope-cat-btn${viewMode === 'flow' ? ' tm-scope-cat-btn--active' : ''}`}
+          title="See this category's whole Pools -> Knockout -> Placements flow as one connected diagram, every tier at once — rewire a slot's source and Save to apply it"
+          onClick={() => setViewMode(v => v === 'flow' ? 'bracket' : 'flow')}
+        ><span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}><GitBranch size={13} strokeWidth={2} /> Flow View</span></button>
+        <button
+          className="tm-scope-cat-btn"
+          title="Draw real, already-decided pool finishers into this bracket's still-open entry slots — like the Draw tab's own team-to-pool ceremony, one stage later"
+          onClick={() => setShowDrawModal(true)}
+        ><span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}><Dices size={13} strokeWidth={2} /> Draw Entry Seeding</span></button>
+      </div>
+      {showDrawModal && (
+        <BracketDrawModal
+          tournament={tournament}
+          matches={categoryMatches}
+          allCategoryMatches={categoryMatchesForRanking}
+          teams={categoryTeams}
+          results={categoryResults}
+          category={categories.length > 0 ? category : undefined}
+          onClose={() => setShowDrawModal(false)}
+        />
+      )}
+      {viewMode === 'bracket' && tiers.length > 1 && (
         <div className="tm-scope-cat-bar" style={{ marginBottom: 12 }}>
           {tiers.map(t => (
             <button
@@ -6160,28 +6305,63 @@ function BracketPanel({ tournament, activeCategory }: { tournament: Tournament; 
         <div className="tm-win-placeholder">
           Pick a category from the top bar to view its bracket — each category generates its own separate bracket.
         </div>
+      ) : viewMode === 'flow' ? (
+        categoryMatches.length === 0 ? (
+          <div className="tm-win-placeholder">
+            No knockout-stage fixtures found{categories.length > 0 ? ' for this category' : ''} — generate one via Generate Schedule (Knockout, Groups + Knockout, or Groups + Tiered Knockout) in the Schedule tab.
+          </div>
+        ) : (
+          <ScheduleFlowView
+            knockoutMatches={categoryMatches}
+            allCategoryMatches={categoryMatchesForRanking}
+            pools={categoryPools}
+            rankCandidates={rankCandidates}
+            teams={categoryTeams}
+            results={categoryResults}
+            settings={settings}
+            sport={tournament.sport}
+            tournamentId={tournament.id}
+            category={categories.length > 0 ? category : undefined}
+            matchNumbers={matchNumbers}
+          />
+        )
       ) : matches.length === 0 ? (
         <div className="tm-win-placeholder">
           No knockout-stage fixtures found{categories.length > 0 ? ' for this category' : ''} — generate one via Generate Schedule (Knockout, Groups + Knockout, or Groups + Tiered Knockout) in the Schedule tab.
         </div>
       ) : (
-        <BracketView
-          matches={matches}
-          thirdPlaceMatch={thirdPlaceMatch}
-          results={allResults}
-          tournamentId={tournament.id}
-          editable
-          onSelectTeam={setSelectedTeamName}
-          onAddThirdPlace={addThirdPlacePlayoff}
-          onRemoveThirdPlace={removeThirdPlacePlayoff}
-          resolveGroupTeams={resolveGroupTeams}
-          onAddRoundBefore={addRoundBefore}
-          onDeleteRound={deleteRoundFixtures}
-          onRenameStage={renameStage}
-          rankingMode={tournament.bracketRankingTitles}
-          rankingTitles={rankingTitles}
-          onToggleRankingMode={() => updateTournament(tournament.id, { bracketRankingTitles: !tournament.bracketRankingTitles })}
-        />
+        <>
+          {placementStandings && (
+            <div className="tm-bracket-placement-standings">
+              <div className="tm-draw-section-title" style={{ marginBottom: 8 }}>Final Placements</div>
+              {placementStandings.map(row => (
+                <div key={row.teamId} className="tm-bracket-placement-row">
+                  <span className="tm-bracket-placement-rank">{ordinal(row.place)}</span>
+                  <div style={{ width: 22, height: 22, flexShrink: 0 }}><ScheduleBadge logo={row.logo} color={row.color} /></div>
+                  <span className="tm-bracket-placement-name">{row.shortName || row.name}</span>
+                  <span className="tm-bracket-placement-pts">{row.pts} pts · {row.pf}-{row.pa}</span>
+                </div>
+              ))}
+            </div>
+          )}
+          <BracketView
+            matches={matches}
+            thirdPlaceMatch={thirdPlaceMatch}
+            results={allResults}
+            tournamentId={tournament.id}
+            editable
+            onSelectTeam={setSelectedTeamName}
+            onAddThirdPlace={addThirdPlacePlayoff}
+            onRemoveThirdPlace={removeThirdPlacePlayoff}
+            resolveGroupTeams={resolveGroupTeams}
+            onAddRoundBefore={addRoundBefore}
+            onDeleteRound={deleteRoundFixtures}
+            onRenameStage={renameStage}
+            rankingMode={tournament.bracketRankingTitles}
+            rankingTitles={rankingTitles}
+            onToggleRankingMode={() => updateTournament(tournament.id, { bracketRankingTitles: !tournament.bracketRankingTitles })}
+          />
+        </>
       )}
       {selectedTeamName && (
         <TeamInfoModal

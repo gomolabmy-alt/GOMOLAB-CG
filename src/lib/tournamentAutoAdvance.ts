@@ -31,6 +31,29 @@ export function runTournamentAutoAdvance() {
     const scopedResults = allResults.filter(r => r.tournamentId === t.id);
     const scopedTeams = allTeams.filter(x => x.tournamentId === t.id);
 
+    // ── 0. Result -> fixture completedAt reconciliation ─────────────────
+    // A saved result's own existence is the real ground truth for "this
+    // fixture is decided" — but ScheduledMatch.completedAt only ever gets
+    // set at the moment of whichever specific save action produced that
+    // result (guardScoreboardOverwrite, commitSaveResult, the walkover
+    // confirm popup, "Mark as Ended"...). A result that reaches this
+    // device some OTHER way never goes through any of those — most
+    // notably a result pulled from the cloud (see cloudSync.ts's
+    // pullAll/pullTournamentNow, which upsert straight into
+    // useMatchResultsStore with no matching schedule update at all) — so
+    // the fixture it belongs to can sit "not done" indefinitely even
+    // though a real, final result already exists for it. Every pass,
+    // any result with a sourceScheduleId whose matching fixture isn't
+    // marked completedAt yet gets backfilled here — runs BEFORE every
+    // other step below, since knockout/standings resolution (steps 3-4)
+    // need completedAt to already be correct to treat a pool/round as
+    // decided.
+    for (const r of scopedResults) {
+      if (!r.sourceScheduleId) continue;
+      const fixture = scopedMatches.find(m => m.id === r.sourceScheduleId);
+      if (fixture && !fixture.completedAt) updateMatch(fixture.id, { completedAt: r.savedAt });
+    }
+
     // ── 1. Bye/Walkover flag sync ──────────────────────────────────────
     // Fully automatic, no manual per-fixture picker: a fixture with no Team
     // B name is a bye; a fixture where either team currently has 'walkover'

@@ -260,7 +260,12 @@ export function BracketView({ matches, thirdPlaceMatch, results, tournamentId, e
   const [scale, setScale] = useState(1);
   useEffect(() => {
     const el = viewportRef.current;
-    if (!el || stages.length === 0 || naturalWidth === 0 || naturalHeight === 0) return;
+    // Guards against an empty bracket (nothing to size at all), not against
+    // a real tree specifically — a category made of ONLY a standalone
+    // round-robin stage (no Cup/Plate/Bowl tree matches at all) still needs
+    // this to run, or it's stuck at whatever scale a PREVIOUSLY viewed tab
+    // left behind.
+    if (!el || (stages.length === 0 && standaloneStages.length === 0) || naturalWidth === 0 || naturalHeight === 0) return;
     const update = () => {
       const s = Math.min(el.clientWidth / naturalWidth, el.clientHeight / naturalHeight, 1.6);
       setScale(Math.max(0.35, s));
@@ -269,7 +274,7 @@ export function BracketView({ matches, thirdPlaceMatch, results, tournamentId, e
     const ro = new ResizeObserver(update);
     ro.observe(el);
     return () => ro.disconnect();
-  }, [naturalWidth, naturalHeight, stages.length]);
+  }, [naturalWidth, naturalHeight, stages.length, standaloneStages.length]);
 
   const findScore = (m: ScheduledMatch) => findMatchScore(m, results, tournamentId);
   const findWinner = (m: ScheduledMatch) => findMatchWinner(m, results, tournamentId);

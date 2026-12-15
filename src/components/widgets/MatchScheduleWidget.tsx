@@ -6,10 +6,11 @@ import { useMatchResultsStore } from '../../stores/matchResultsStore';
 import { useAppSettings } from '../../stores/appSettingsStore';
 import { useVmixStore } from '../../stores/vmixStore';
 import { resolveImageUrl, transparentLogoUrl, clearStaleLogoSlots } from '../../lib/imageUrl';
-import { guardScoreboardOverwrite, buildLoadMatchPatch, buildLoadMatchPatchRacket, deriveRacketResultConfig, useLiveFixtureIds, findDuplicateResult, parseScheduledDateTime, formatLate } from '../../utils/scoreboardSnapshot';
+import { buildLoadMatchPatch, buildLoadMatchPatchRacket, deriveRacketResultConfig, useLiveFixtureIds, findDuplicateResult, parseScheduledDateTime, formatLate } from '../../utils/scoreboardSnapshot';
 import { useMatchNumbers } from '../../utils/matchNumber';
 import { ConfirmButton } from '../ConfirmButton';
 import { ConfirmModal } from '../ConfirmModal';
+import { useSendToScoreboardConfirm } from '../SendToScoreboardConfirm';
 import { CanvasActionContext } from '../../lib/canvasContext';
 import { autoLinkedWidget, autoLinkedWidgetId } from '../../lib/autoLink';
 import { useTournamentStore } from '../../stores/tournamentStore';
@@ -84,7 +85,8 @@ export function MatchScheduleWidget({ widgetId, config }: Props) {
   const isCommentator = !!useContext(CanvasActionContext);
   const { pages, updateWidgetConfig, resetWidgetTimer } = useCanvasStore();
   const { matches: allMatches, markSent, unmarkSent, resetAllSent } = useMatchScheduleStore();
-  const { results: savedResults, addResult, deleteResult } = useMatchResultsStore();
+  const { results: savedResults, deleteResult } = useMatchResultsStore();
+  const { requestSend, modal: sendConfirmModal } = useSendToScoreboardConfirm();
   const [undoTarget, setUndoTarget] = useState<{ matchId: string; resultId: string } | null>(null);
 
   // Undoing "sent" would otherwise silently orphan an already-saved result —
@@ -251,31 +253,32 @@ export function MatchScheduleWidget({ widgetId, config }: Props) {
     // link, or the sole Timer on its page).
     const targetTimerId = autoLinkedWidgetId(pages, targetScoreboard.id, targetScoreboard.config.linkedTimerWidgetId, 'timer');
     const targetTimerCfg = allWidgets.find(w => w.id === targetTimerId)?.config;
-    // Protects the outgoing match on the target scoreboard: auto-saves it if
-    // it was never saved, or confirms before overwriting if it already was.
-    // A racket-scoreboard target tracks its live score as rallyState/
+    // Protects the outgoing match on the target scoreboard: confirms with
+    // the operator before either auto-saving it or discarding it. A
+    // racket-scoreboard target tracks its live score as rallyState/
     // tennisState rather than plain scoreA/scoreB — deriveRacketResultConfig
-    // reshapes it into the same plain shape guardScoreboardOverwrite expects
-    // (see its own doc comment).
+    // reshapes it into the same plain shape the confirm check expects.
     const guardCfg = targetIsRacket ? deriveRacketResultConfig(targetScoreboard.config) : targetScoreboard.config;
-    if (!guardScoreboardOverwrite(guardCfg, addResult, targetTimerCfg)) return;
-    // Group-stage fixture + the tournament's own "Play Full Sets in Group
-    // Stage" setting (RacketSportSettings.forceFullSetsInGroupStage) =
-    // force every set to be played out, so standings have a full set-score
-    // record to rank ties on — never applied to a knockout fixture, no
-    // matter the setting, since there's nothing to rank there.
-    const mTournament = tournaments.find(t => t.id === m.tournamentId);
-    const rsGroup = mTournament ? (mTournament.settings ?? SPORT_DEFAULTS[mTournament.sport]).racketScoring ?? SPORT_DEFAULTS[mTournament.sport].racketScoring : undefined;
-    const isGroupStage = targetIsRacket && !extractKnockoutStage(m) && m.group !== '3rd Place';
-    updateWidgetConfig(targetScoreboard.id, targetIsRacket
-      ? buildLoadMatchPatchRacket(m, { forceFullSets: isGroupStage && !!rsGroup?.forceFullSetsInGroupStage, gamesToWin: rsGroup?.gamesToWin })
-      : buildLoadMatchPatch(m));
-    if (targetTimerId) resetWidgetTimer(targetTimerId);
-    markSent(m.id);
+    requestSend(guardCfg, targetTimerCfg, () => {
+      // Group-stage fixture + the tournament's own "Play Full Sets in Group
+      // Stage" setting (RacketSportSettings.forceFullSetsInGroupStage) =
+      // force every set to be played out, so standings have a full set-score
+      // record to rank ties on — never applied to a knockout fixture, no
+      // matter the setting, since there's nothing to rank there.
+      const mTournament = tournaments.find(t => t.id === m.tournamentId);
+      const rsGroup = mTournament ? (mTournament.settings ?? SPORT_DEFAULTS[mTournament.sport]).racketScoring ?? SPORT_DEFAULTS[mTournament.sport].racketScoring : undefined;
+      const isGroupStage = targetIsRacket && !extractKnockoutStage(m) && m.group !== '3rd Place';
+      updateWidgetConfig(targetScoreboard.id, targetIsRacket
+        ? buildLoadMatchPatchRacket(m, { forceFullSets: isGroupStage && !!rsGroup?.forceFullSetsInGroupStage, gamesToWin: rsGroup?.gamesToWin, categoryFormat: mTournament?.categoryMatchFormat?.[m.category ?? ''] })
+        : buildLoadMatchPatch(m));
+      if (targetTimerId) resetWidgetTimer(targetTimerId);
+      markSent(m.id);
+    });
   };
 
   return (
     <div className="wgt-ms">
+      {sendConfirmModal}
       <div className="wgt-ms-header">
         <span>{title}</span>
         {matches.length > 0 && (

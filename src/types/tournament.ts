@@ -121,6 +121,19 @@ export interface Tournament {
    *  accent (not a fallback color — unlike categoryLogos, there's no
    *  tournament-wide "default color" concept to fall back to). */
   categoryColors?: Record<string, string>;
+  /** Per-category default for the Racket Scoreboard widget's sepaktakraw-only
+   *  "Regu / Team Regu" format (config.teamEventOn/regusToWin, see
+   *  RacketScoreboardWidget.tsx) — e.g. a "REGU'S" category defaults to
+   *  plain Regu, a "TEAM EVENT" category defaults to Team Regu best-of-3.
+   *  Applied automatically whenever a match from that category is loaded
+   *  into a scoreboard (see buildLoadMatchPatchRacket's own `categoryFormat`
+   *  option) — purely a DEFAULT at load time, not a locked value: the
+   *  operator can still flip the widget's own toggle afterward for that one
+   *  board, same as any other field buildLoadMatchPatchRacket resets on
+   *  load. A category with no entry here (or a non-sepaktakraw tournament)
+   *  leaves the widget's existing teamEventOn/regusToWin completely
+   *  untouched on load, same as before this field existed. */
+  categoryMatchFormat?: Record<string, { teamEventOn?: boolean; regusToWin?: number }>;
   /** Pushes this tournament's own `logo` to one or more vMix image fields —
    *  same manual "Push" button + input/field picker as groupListVmix below,
    *  just for a single static image rather than a numbered list. */

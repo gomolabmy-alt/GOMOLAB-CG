@@ -18,7 +18,8 @@ import { MatchSchedulePicker } from '../MatchSchedulePicker';
 import { useMatchScheduleStore, type ScheduledMatch } from '../../stores/matchScheduleStore';
 import { useTournamentStore } from '../../stores/tournamentStore';
 import { SPORT_DEFAULTS } from '../../types/tournament';
-import { computeMatchSignature, buildResultFromConfig, buildLoadMatchPatch, guardScoreboardOverwrite, findDuplicateResult } from '../../utils/scoreboardSnapshot';
+import { computeMatchSignature, buildResultFromConfig, buildLoadMatchPatch, findDuplicateResult } from '../../utils/scoreboardSnapshot';
+import { useSendToScoreboardConfirm } from '../SendToScoreboardConfirm';
 import { useMatchNumbers } from '../../utils/matchNumber';
 import { ConfirmModal } from '../ConfirmModal';
 import { runActions, type ActionItem } from '../../lib/buttonActions';
@@ -262,6 +263,7 @@ export function ScoreboardWidget({ widgetId, config }: Props) {
   const { results: savedResults, addResult, updateResult } = useMatchResultsStore();
   const { markSent, markCompleted, updateMatch, matches: scheduledMatches } = useMatchScheduleStore();
   const { tournaments } = useTournamentStore();
+  const { requestSend, modal: sendConfirmModal } = useSendToScoreboardConfirm();
 
   // When linked, mirror the source scoreboard's display state
   const allWidgets = useMemo(() => pages.flatMap(p => p.widgets), [pages]);
@@ -577,14 +579,15 @@ export function ScoreboardWidget({ widgetId, config }: Props) {
   // Applies a scheduled fixture's team details + competition/round to this
   // scoreboard in one click — the reverse of saveResult (schedule → board,
   // rather than board → results). Score is left untouched (starts fresh).
-  // Guards against silently losing the outgoing match: auto-saves it if it
-  // was never saved, or confirms before overwriting if it already was.
+  // Guards against silently losing the outgoing match: confirms with the
+  // operator before either auto-saving or discarding it.
   const loadScheduledMatch = (m: ScheduledMatch) => {
-    if (!guardScoreboardOverwrite({ ...dc, linkedTournamentId: effTournamentId }, addResult, tCfg)) return;
-    updateWidgetConfig(widgetId, buildLoadMatchPatch(m));
-    // A new match starting means the previous one's clock shouldn't carry over.
-    if (linkedTimer) resetWidgetTimer(linkedTimer.id);
-    markSent(m.id);
+    requestSend({ ...dc, linkedTournamentId: effTournamentId }, tCfg, () => {
+      updateWidgetConfig(widgetId, buildLoadMatchPatch(m));
+      // A new match starting means the previous one's clock shouldn't carry over.
+      if (linkedTimer) resetWidgetTimer(linkedTimer.id);
+      markSent(m.id);
+    });
   };
 
   const handleScore = (team: 'A' | 'B', value: number, label: string, inc: Increment) => {
@@ -678,6 +681,7 @@ export function ScoreboardWidget({ widgetId, config }: Props) {
 
   return (
     <div className="wgt-score" onClick={() => { pending && setPending(null); pendingDec && setPendingDec(null); }}>
+      {sendConfirmModal}
 
       {/* ── Linked badge ─────────────────────────────────────────── */}
       {isLinked && (

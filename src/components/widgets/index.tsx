@@ -38,6 +38,7 @@ import { PlayerStatsWidget } from './PlayerStatsWidget';
 import { PlayerHighlightWidget } from './PlayerHighlightWidget';
 import { GroupStandingsWidget } from './GroupStandingsWidget';
 import { CgTemplateWidget } from './CgTemplateWidget';
+import { PreviewMonitorWidget } from './PreviewMonitorWidget';
 import type { CgStateName } from '../../lib/cgAnimationEngine';
 
 interface Props {
@@ -94,6 +95,7 @@ export function WidgetRenderer({ widget, outputOnly, playPhase, continueSignal, 
     case 'overlay':     content = <OverlayWidget {...sharedProps} />; break;
     case 'label':       content = <LabelWidget {...sharedProps} />; break;
     case 'input-tally': content = <InputTallyWidget {...sharedProps} />; break;
+    case 'preview-monitor': content = <PreviewMonitorWidget {...sharedProps} />; break;
     case 'transitions': content = <TransitionsWidget {...sharedProps} />; break;
     case 'timeline':    content = <TimelineWidget widgetId={id} {...sharedProps} />; break;
     case 'player-list':  content = <PlayerListWidget widgetId={id} {...sharedProps} />; break;

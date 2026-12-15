@@ -13,6 +13,7 @@ import { LogoUrlPicker } from '../LogoUrlPicker';
 import { SPORT_LABELS, SPORT_DEFAULTS, type SportType, type RacketSportSettings } from '../../types/tournament';
 import { computeMatchSignature, buildResultFromConfig, buildLoadMatchPatchRacket, guardScoreboardOverwrite, findDuplicateResult } from '../../utils/scoreboardSnapshot';
 import { extractKnockoutStage } from '../TournamentManager';
+import { useSendToScoreboardConfirm } from '../SendToScoreboardConfirm';
 import { runActions, type ActionItem } from '../../lib/buttonActions';
 import {
   type RacketSide, type RallyMatchState, type TennisMatchState, type RacketPlayerEntry,
@@ -126,6 +127,16 @@ interface RacketVmixTarget {
   fieldHeadCoachPositionB?: string;
   fieldGamesWonA?: string;
   fieldGamesWonB?: string;
+  /** Sepaktakraw "Team Event (Regu)" only (config.teamEventOn) — how many
+   *  individual regu-matches each squad has won within the current team
+   *  tie so far (config.regusWonA/regusWonB), e.g. "2" while a side leads
+   *  2-1 in a best-of-3 tie. Distinct from fieldGamesWonA/B above, which is
+   *  sets won within the CURRENT regu match, not regu-matches won within
+   *  the whole tie. Pushes an empty string when teamEventOn is off (same
+   *  "blank rather than a stale/misleading number" convention every other
+   *  conditional field here already follows). */
+  fieldRegusWonA?: string;
+  fieldRegusWonB?: string;
   fieldSetLabel?: string;
   /** Match-info fields — same ones a fixture carries (ScheduledMatch) and
    *  auto-fill from it on load (Match Info section) — pushed as plain
@@ -335,6 +346,7 @@ export function RacketScoreboardWidget({ widgetId, config, w, h }: Props) {
   const allVmixInputs = vmixState?.inputs ?? [];
   const { addResult, updateResult, results: savedResults } = useMatchResultsStore();
   const { matches: scheduleMatches, markSent: markFixtureSent, markCompleted: markFixtureCompleted } = useMatchScheduleStore();
+  const { requestSend, modal: sendConfirmModal } = useSendToScoreboardConfirm();
   const { tournaments } = useTournamentStore();
   const { teams: teamDbTeams } = useTeamDbStore();
 
@@ -1068,6 +1080,7 @@ export function RacketScoreboardWidget({ widgetId, config, w, h }: Props) {
           fieldScoreA: config.fieldScoreA, fieldScoreB: config.fieldScoreB,
           fieldTeamA: config.fieldTeamA, fieldTeamB: config.fieldTeamB,
           fieldGamesWonA: config.fieldGamesWonA, fieldGamesWonB: config.fieldGamesWonB,
+          fieldRegusWonA: config.fieldRegusWonA, fieldRegusWonB: config.fieldRegusWonB,
           fieldTeamAShort: config.fieldTeamAShort, fieldTeamBShort: config.fieldTeamBShort,
           fieldTeamALogo: config.fieldTeamALogo, fieldTeamBLogo: config.fieldTeamBLogo,
           fieldSetLabel: config.fieldSetLabel, setScorePrefix: config.setScorePrefix,
@@ -1134,6 +1147,8 @@ export function RacketScoreboardWidget({ widgetId, config, w, h }: Props) {
       if (t.fieldHeadCoachPositionB) client.setTextField(t.inputKey, t.fieldHeadCoachPositionB, config.headCoachPositionB ?? '');
       if (t.fieldGamesWonA) client.setTextField(t.inputKey, t.fieldGamesWonA, String(gamesWonA));
       if (t.fieldGamesWonB) client.setTextField(t.inputKey, t.fieldGamesWonB, String(gamesWonB));
+      if (t.fieldRegusWonA) client.setTextField(t.inputKey, t.fieldRegusWonA, teamEventOn ? String(regusWonA) : '');
+      if (t.fieldRegusWonB) client.setTextField(t.inputKey, t.fieldRegusWonB, teamEventOn ? String(regusWonB) : '');
       if (t.serverMode === 'image') {
         if (t.fieldServerImage) {
           const icon = server === 'A' ? t.serverIconA : t.serverIconB;
@@ -1337,6 +1352,7 @@ export function RacketScoreboardWidget({ widgetId, config, w, h }: Props) {
     config.headCoachNameA, config.headCoachPositionA, config.headCoachNameB, config.headCoachPositionB,
     tennisState.pointsA, tennisState.pointsB, tennisState.tiebreakA, tennisState.tiebreakB, tennisState.inTiebreak,
     tennisState.gamesA, tennisState.gamesB, tennisState.sets, gamesWonA, gamesWonB, server, matchWinnerSide, teamTieWinner,
+    teamEventOn, regusWonA, regusWonB,
     config.startersA, config.startersB, config.playerCount, config.subsA, config.subsB, config.maxSubs, pointSigA, pointSigB,
     config.venue, config.scheduledDate, config.scheduledTime, config.category, config.group, config.sport,
     config.dateFormatPattern, config.timeFormatPattern,
@@ -1613,17 +1629,19 @@ export function RacketScoreboardWidget({ widgetId, config, w, h }: Props) {
   const loadNextFixture = () => {
     if (!nextFixture) return;
     // Protects the outgoing match exactly like Send to Scoreboard's own
-    // guard does: auto-saves it if it was never saved.
-    if (!guardScoreboardOverwrite(resultConfig, addResult)) return;
-    if (config.linkedScheduleMatchId) markFixtureCompleted(config.linkedScheduleMatchId);
-    // Same "Play Full Sets in Group Stage" tournament setting Send to
-    // Scoreboard respects (see RacketSportSettings.forceFullSetsInGroupStage)
-    // — a knockout fixture never gets it regardless of the setting.
-    const nextTournament = tournaments.find(t => t.id === nextFixture.tournamentId);
-    const rsGroup = nextTournament ? (nextTournament.settings ?? SPORT_DEFAULTS[nextTournament.sport]).racketScoring ?? SPORT_DEFAULTS[nextTournament.sport].racketScoring : undefined;
-    const isGroupStage = !extractKnockoutStage(nextFixture) && nextFixture.group !== '3rd Place';
-    updateWidgetConfig(widgetId, buildLoadMatchPatchRacket(nextFixture, { forceFullSets: isGroupStage && !!rsGroup?.forceFullSetsInGroupStage, gamesToWin: rsGroup?.gamesToWin }));
-    markFixtureSent(nextFixture.id);
+    // guard does: confirms with the operator before either auto-saving or
+    // discarding it.
+    requestSend(resultConfig, undefined, () => {
+      if (config.linkedScheduleMatchId) markFixtureCompleted(config.linkedScheduleMatchId);
+      // Same "Play Full Sets in Group Stage" tournament setting Send to
+      // Scoreboard respects (see RacketSportSettings.forceFullSetsInGroupStage)
+      // — a knockout fixture never gets it regardless of the setting.
+      const nextTournament = tournaments.find(t => t.id === nextFixture.tournamentId);
+      const rsGroup = nextTournament ? (nextTournament.settings ?? SPORT_DEFAULTS[nextTournament.sport]).racketScoring ?? SPORT_DEFAULTS[nextTournament.sport].racketScoring : undefined;
+      const isGroupStage = !extractKnockoutStage(nextFixture) && nextFixture.group !== '3rd Place';
+      updateWidgetConfig(widgetId, buildLoadMatchPatchRacket(nextFixture, { forceFullSets: isGroupStage && !!rsGroup?.forceFullSetsInGroupStage, gamesToWin: rsGroup?.gamesToWin, categoryFormat: nextTournament?.categoryMatchFormat?.[nextFixture.category ?? ''] }));
+      markFixtureSent(nextFixture.id);
+    });
   };
 
   // Shortcut tab (WidgetConfigPanel.tsx) dispatch — a hotkey bound to one of
@@ -2056,6 +2074,7 @@ export function RacketScoreboardWidget({ widgetId, config, w, h }: Props) {
 
   return (
     <div className="wgt-racket" onClick={e => e.stopPropagation()} style={{ '--score-btn-scale': scoreButtonScale, '--start-btn-scale': startButtonScale } as React.CSSProperties}>
+      {sendConfirmModal}
       <div className="wgt-racket-main">
       {nextFixture && (
         <div className="wgt-racket-next-fixture">
@@ -2974,6 +2993,20 @@ export function RacketScoreboardWidget({ widgetId, config, w, h }: Props) {
                 <FieldPickerDropdown inputKey={config.vmixInputKey} value={config.fieldGamesWonB ?? ''} allInputs={allVmixInputs}
                   onChange={v => updateWidgetConfig(widgetId, { fieldGamesWonB: v })} placeholder="SetsWonB.Text" />
               </label>
+              {teamEventOn && (
+                <>
+                  <label className="wgt-ctimer-settings-row" title="How many regu-matches each squad has won within the current team tie so far (e.g. 2-1) — distinct from Sets Won above, which is sets within the CURRENT regu match.">
+                    Regu Wins A Field
+                    <FieldPickerDropdown inputKey={config.vmixInputKey} value={config.fieldRegusWonA ?? ''} allInputs={allVmixInputs}
+                      onChange={v => updateWidgetConfig(widgetId, { fieldRegusWonA: v })} placeholder="RegusWonA.Text" />
+                  </label>
+                  <label className="wgt-ctimer-settings-row">
+                    Regu Wins B Field
+                    <FieldPickerDropdown inputKey={config.vmixInputKey} value={config.fieldRegusWonB ?? ''} allInputs={allVmixInputs}
+                      onChange={v => updateWidgetConfig(widgetId, { fieldRegusWonB: v })} placeholder="RegusWonB.Text" />
+                  </label>
+                </>
+              )}
               <label className="wgt-ctimer-settings-row">
                 Server Name Field
                 <FieldPickerDropdown inputKey={config.vmixInputKey} value={config.fieldServerName ?? ''} allInputs={allVmixInputs}

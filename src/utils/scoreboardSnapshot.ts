@@ -350,8 +350,19 @@ export function buildLoadMatchPatch(m: ScheduledMatch): Record<string, any> {
  * fixture, never a knockout one) rather than this function knowing anything
  * about stages itself. `gamesToWin` just needs to be the tournament's own
  * current setting so totalGames (gamesToWin*2-1) matches it exactly.
+ *
+ * `categoryFormat` (Tournament.categoryMatchFormat?.[m.category], resolved
+ * by the caller — same split as forceFullSets/gamesToWin above) sets the
+ * widget's own teamEventOn/regusToWin to that category's configured default
+ * for THIS load only — a plain default, not a lock: the operator can still
+ * flip the widget's own toggle afterward for this one board. Omitted/
+ * undefined fields (no per-category setting configured, or a non-
+ * sepaktakraw tournament) are left out of the patch entirely, so the
+ * widget's existing teamEventOn/regusToWin stays exactly as it already was
+ * — same "nothing configured, nothing changes" behavior every other
+ * optional field here already follows.
  */
-export function buildLoadMatchPatchRacket(m: ScheduledMatch, opts?: { forceFullSets?: boolean; gamesToWin?: number }): Record<string, any> {
+export function buildLoadMatchPatchRacket(m: ScheduledMatch, opts?: { forceFullSets?: boolean; gamesToWin?: number; categoryFormat?: { teamEventOn?: boolean; regusToWin?: number } }): Record<string, any> {
   return {
     competition: m.competition ?? '', subtitle: m.round ?? '', category: m.category ?? '',
     group: m.group ?? '', tier: m.tier ?? '', scheduledTime: m.time ?? '', scheduledDate: m.date ?? '', venue: m.venue ?? '',
@@ -362,12 +373,34 @@ export function buildLoadMatchPatchRacket(m: ScheduledMatch, opts?: { forceFullS
     gameStartedAt: undefined, gameEndedAt: undefined, gameDurationsMs: [],
     playAllGames: !!opts?.forceFullSets,
     totalGames: opts?.forceFullSets ? (opts.gamesToWin ?? 2) * 2 - 1 : undefined,
+    ...(opts?.categoryFormat?.teamEventOn !== undefined ? { teamEventOn: opts.categoryFormat.teamEventOn } : {}),
+    ...(opts?.categoryFormat?.regusToWin !== undefined ? { regusToWin: opts.categoryFormat.regusToWin } : {}),
     lastSavedSignature: '',
     linkedTournamentId: m.tournamentId ?? '',
     linkedScheduleMatchId: m.id,
     matchType: m.matchType || '',
     walkoverLoser: m.walkoverLoser || '',
   };
+}
+
+/**
+ * Pure predicate version of guardScoreboardOverwrite's own "is there
+ * something real at risk here" check, with no side effects — lets a caller
+ * decide whether to show a confirmation BEFORE guardScoreboardOverwrite
+ * actually acts (auto-save) or a caller skips it entirely (discard). Must
+ * stay logically identical to the live checks inside guardScoreboardOverwrite
+ * below, or the two would disagree about when there's something to protect.
+ */
+export function needsOverwriteConfirm(cfg: Record<string, any>): boolean {
+  if (!hasScoreboardContent(cfg)) return false;
+  if (computeMatchSignature(cfg) === cfg.lastSavedSignature) return false;
+  if (cfg.matchType) {
+    const fixture = cfg.linkedScheduleMatchId
+      ? useMatchScheduleStore.getState().matches.find(m => m.id === cfg.linkedScheduleMatchId)
+      : undefined;
+    if (!fixture?.completedAt) return false; // unconfirmed bye/walkover — same exemption as the guard below
+  }
+  return true;
 }
 
 /**
@@ -382,10 +415,14 @@ export function buildLoadMatchPatchRacket(m: ScheduledMatch, opts?: { forceFullS
  *   must not complete it behind the operator's back.
  * - Content present but not yet saved → auto-saves it as a result, then proceeds.
  * - Content already saved (signature matches) → nothing new to capture, so it
- *   just proceeds too (native confirm() used to gate this, but it's proved
- *   unreliable in the packaged Tauri webview — it can silently no-op, which
- *   made "Send to Scoreboard"/"Load Match" look broken with zero feedback).
+ *   just proceeds too.
  * Always returns true — kept as a return value so callers don't need to change.
+ * Every call site that can reach the operator interactively (not a hotkey/
+ * automated path) should call needsOverwriteConfirm FIRST and route through
+ * useSendToScoreboardConfirm's modal instead of calling this directly — see
+ * that hook's own doc comment. This function stays the single place that
+ * actually performs the auto-save, so the modal's "Save & Continue" choice
+ * and any remaining silent caller both go through the exact same path.
  */
 export function guardScoreboardOverwrite(
   cfg: Record<string, any>,
