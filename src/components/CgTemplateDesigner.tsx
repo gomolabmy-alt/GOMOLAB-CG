@@ -37,6 +37,7 @@ import { useStandingsData, paginateStandings, resolveStandingsRowTemplateId, bui
 import { useBracketData, resolveBracketRowTemplateId, buildBracketRowOverrides } from '../lib/bracketRow';
 import { CHANGE_ANIM_PRESETS, TEXT_ONLY_CHANGE_PRESETS, buildChangeTransition } from '../lib/cgChangePresets';
 import { resolveBackground, resolveSvgFill, resolveTextColorStyle, isGradient } from '../lib/cgGradient';
+import { resolveElementBox } from '../lib/templateGeometry';
 import { useAutoFitFontSize } from '../lib/useAutoFitFontSize';
 import { useTickerScroll } from '../lib/useTickerScroll';
 import { useCreditsAnimation } from '../lib/useCreditsAnimation';
@@ -715,10 +716,13 @@ export function CgTemplateDesigner({ widgetId, onClose, nestedContext }: Props) 
       if (!selected) return;
       if (e.key === 'Delete' || e.key === 'Backspace') { e.preventDefault(); deleteElement(selected.id); return; }
       const step = e.shiftKey ? 10 : 1;
-      if (e.key === 'ArrowLeft') { e.preventDefault(); commitElements(elements.map((el) => el.id === selected.id ? { ...el, x: Math.max(0, el.x - step) } : el)); }
-      else if (e.key === 'ArrowRight') { e.preventDefault(); commitElements(elements.map((el) => el.id === selected.id ? { ...el, x: Math.min(widget.w - el.w, el.x + step) } : el)); }
-      else if (e.key === 'ArrowUp') { e.preventDefault(); commitElements(elements.map((el) => el.id === selected.id ? { ...el, y: Math.max(0, el.y - step) } : el)); }
-      else if (e.key === 'ArrowDown') { e.preventDefault(); commitElements(elements.map((el) => el.id === selected.id ? { ...el, y: Math.min(widget.h - el.h, el.y + step) } : el)); }
+      // Unclamped, same as TemplateElementWrapper's own drag handler — an
+      // element can sit partially/fully off-canvas now, so nudging it
+      // there with arrow keys must not be blocked either.
+      if (e.key === 'ArrowLeft') { e.preventDefault(); commitElements(elements.map((el) => el.id === selected.id ? { ...el, x: el.x - step } : el)); }
+      else if (e.key === 'ArrowRight') { e.preventDefault(); commitElements(elements.map((el) => el.id === selected.id ? { ...el, x: el.x + step } : el)); }
+      else if (e.key === 'ArrowUp') { e.preventDefault(); commitElements(elements.map((el) => el.id === selected.id ? { ...el, y: el.y - step } : el)); }
+      else if (e.key === 'ArrowDown') { e.preventDefault(); commitElements(elements.map((el) => el.id === selected.id ? { ...el, y: el.y + step } : el)); }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
@@ -1593,7 +1597,10 @@ export function CgTemplateDesigner({ widgetId, onClose, nestedContext }: Props) 
   // through exactly the same JSX as before, just reached recursively.
   const renderElementTree = (parentId: string | undefined, parentEl: TemplateElement | undefined): React.ReactNode => (
     <>
-      {elements.filter((el) => el.parentId === parentId).map((el) => {
+      {elements.filter((rawEl) => rawEl.parentId === parentId).map((rawEl) => {
+        const containerW = parentEl?.w ?? widget.w;
+        const containerH = parentEl?.h ?? widget.h;
+        const el = { ...rawEl, ...resolveElementBox(rawEl, containerW, containerH) };
         const childElements = elements.filter((c) => c.parentId === el.id);
         const filterStr = resolveElementFilter(el.config, instanceId, el.id, el.changeAnim?.preset);
         const hasMask = !!el.maskId && elements.some((e) => e.id === el.maskId && e.kind === 'shape');
@@ -1685,14 +1692,14 @@ export function CgTemplateDesigner({ widgetId, onClose, nestedContext }: Props) 
         );
         const snapGuides = computeSnapGuides(
           elements.filter((e) => e.parentId === parentId && e.id !== el.id),
-          parentEl?.w ?? widget.w,
-          parentEl?.h ?? widget.h,
+          containerW,
+          containerH,
         );
         return (
           <TemplateElementWrapper
             key={el.id}
             x={el.x} y={el.y} w={el.w} h={el.h}
-            canvasW={parentEl?.w ?? widget.w} canvasH={parentEl?.h ?? widget.h}
+            canvasW={containerW} canvasH={containerH}
             zoom={zoom}
             selected={el.id === localSelectedId}
             hidden={hiddenIds.has(el.id)}
@@ -2296,6 +2303,7 @@ export function CgTemplateDesigner({ widgetId, onClose, nestedContext }: Props) 
                 onSetBracketRole={(bracketRole) => updateElement(selected.id, { bracketRole })}
                 onChangeAnimChange={(changeAnim) => updateElement(selected.id, { changeAnim })}
                 onPositionChange={(x, y) => updateElement(selected.id, { x, y })}
+                onFullSizeChange={(patch) => updateElement(selected.id, patch)}
                 libraryWidgets={libraryPages[0]?.widgets ?? []}
                 onEditCardTemplate={setEditingCardTemplateId}
                 onNewCardTemplate={() => { addLibraryWidget('cg-template'); return useCanvasStore.getState().librarySelectedWidgetId!; }}
@@ -3990,7 +3998,7 @@ function StatbarSidePicker({ label, binding, otherWidgets, onBindingChange, stat
   );
 }
 
-function ElementInspector({ el, elements, otherWidgets, onConfigChange, onBindingChange, onConditionsChange, onReplaceFrames, onSetParent, onSetMask, onSetMatchRole, onSetStandingsRole, onSetBracketRole, onChangeAnimChange, onPositionChange, libraryWidgets, onEditCardTemplate, onNewCardTemplate }: {
+function ElementInspector({ el, elements, otherWidgets, onConfigChange, onBindingChange, onConditionsChange, onReplaceFrames, onSetParent, onSetMask, onSetMatchRole, onSetStandingsRole, onSetBracketRole, onChangeAnimChange, onPositionChange, onFullSizeChange, libraryWidgets, onEditCardTemplate, onNewCardTemplate }: {
   el: TemplateElement;
   elements: TemplateElement[];
   otherWidgets: CanvasWidget[];
@@ -4018,6 +4026,10 @@ function ElementInspector({ el, elements, otherWidgets, onConfigChange, onBindin
    *  own Object Properties panel always has both a viewport gizmo AND
    *  numeric fields for the same value). */
   onPositionChange: (x: number, y: number) => void;
+  /** Full Width/Full Height toggles (see TemplateElement's own doc comment,
+   *  and lib/templateGeometry.ts's resolveElementBox) — a render-time-only
+   *  override, so this never touches x/y/w/h itself. */
+  onFullSizeChange: (patch: { fullWidth?: boolean; fullHeight?: boolean }) => void;
   /** 'cardCarousel' only — every CG Template Library entry, for the "which
    *  style does this card use" picker. */
   libraryWidgets: CanvasWidget[];
@@ -5370,6 +5382,27 @@ function ElementInspector({ el, elements, otherWidgets, onConfigChange, onBindin
             <label className="field-label">Logo Height</label>
             <input className="field-input" type="number" min={8} style={{ width: 55 }} value={el.config.logoHeight ?? 60} onChange={(e) => onConfigChange({ logoHeight: Math.max(8, Number(e.target.value) || 60) })} />
           </div>
+          <div className="field-row" title="A section's own optional Quote (see each section's own 'Add Quote' button below) — the quote text's own font size/color.">
+            <label className="field-label">Quote</label>
+            <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+              <input className="field-input" type="number" min={8} style={{ width: 55 }} value={el.config.quoteFontSize ?? 16} onChange={(e) => onConfigChange({ quoteFontSize: Number(e.target.value) || 16 })} title="Font size" />
+              <ColorPicker value={el.config.quoteColor ?? '#ffffff'} onChange={(v) => onConfigChange({ quoteColor: v })} />
+            </div>
+          </div>
+          <div className="field-row" title="A quote's own star rating — size/color of each star.">
+            <label className="field-label">Stars</label>
+            <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+              <input className="field-input" type="number" min={6} style={{ width: 55 }} value={el.config.starSize ?? 16} onChange={(e) => onConfigChange({ starSize: Number(e.target.value) || 16 })} title="Star size" />
+              <ColorPicker value={el.config.starColor ?? '#ffd700'} onChange={(v) => onConfigChange({ starColor: v })} />
+            </div>
+          </div>
+          <div className="field-row" title="A quote's own attribution line (who/where it's from).">
+            <label className="field-label">Attribution</label>
+            <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+              <input className="field-input" type="number" min={8} style={{ width: 55 }} value={el.config.attributionFontSize ?? 13} onChange={(e) => onConfigChange({ attributionFontSize: Number(e.target.value) || 13 })} title="Font size" />
+              <ColorPicker value={el.config.attributionColor ?? '#aaaaaa'} onChange={(v) => onConfigChange({ attributionColor: v })} />
+            </div>
+          </div>
 
           <div className="tpld-fields-label" style={{ marginTop: 10, display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
             <span>Sections</span>
@@ -5382,6 +5415,92 @@ function ElementInspector({ el, elements, otherWidgets, onConfigChange, onBindin
               <div className="field-row" style={{ display: 'flex', flexDirection: 'row', padding: 0, gap: 4, alignItems: 'center' }}>
                 <input className="field-input" placeholder="Section title (optional — e.g. SPONSORS)" value={section.title ?? ''} onChange={(e) => updateCreditsSection(si, { title: e.target.value })} />
                 <button className="cgo-copy-btn" onClick={() => removeCreditsSection(si)} title="Remove section"><X size={12} strokeWidth={2} /></button>
+              </div>
+              <div className="field-row" style={{ display: 'flex', flexDirection: 'row', padding: 0, marginTop: 4, gap: 4, alignItems: 'center' }}>
+                <select className="field-input" style={{ width: 90 }} value={section.layout ?? 'list'} onChange={(e) => updateCreditsSection(si, { layout: e.target.value as CreditsSection['layout'] })} title="List: one entry per line. Grid: bordered/bracketed cards, row-major. Columns: plain role/name pairs stacked column-major, no card chrome. Logo Row: a tight wrapping row of logos only.">
+                  <option value="list">List</option>
+                  <option value="grid">Grid</option>
+                  <option value="columns">Columns</option>
+                  <option value="logoRow">Logo Row</option>
+                </select>
+                {(section.layout === 'grid' || section.layout === 'columns') && (
+                  <label style={{ display: 'flex', alignItems: 'center', gap: 4, fontSize: 11, color: 'var(--text-secondary)' }}>
+                    {section.layout === 'columns' ? 'Columns' : 'Cards/row'}
+                    <input type="number" className="field-input" style={{ width: 44 }} min={1} max={12}
+                      value={section.columns ?? (section.layout === 'columns' ? 2 : 3)}
+                      onChange={(e) => updateCreditsSection(si, { columns: Math.max(1, parseInt(e.target.value, 10) || (section.layout === 'columns' ? 2 : 3)) })} />
+                  </label>
+                )}
+                {section.layout === 'grid' && (
+                  <label style={{ display: 'flex', alignItems: 'center', gap: 4, fontSize: 11, color: 'var(--text-secondary)' }}>
+                    Card
+                    <select className="field-input" style={{ width: 90 }} value={section.cardStyle ?? 'border'} onChange={(e) => updateCreditsSection(si, { cardStyle: e.target.value as CreditsSection['cardStyle'] })} title="Border: a full rectangle outline. Corner Brackets: 4 small L-shaped HUD-frame marks instead.">
+                      <option value="border">Border</option>
+                      <option value="brackets">Corner Brackets</option>
+                    </select>
+                  </label>
+                )}
+                {section.layout === 'grid' && section.cardStyle === 'brackets' && (
+                  <label style={{ display: 'flex', alignItems: 'center', gap: 4, fontSize: 11, color: 'var(--text-secondary)' }}>
+                    Bracket size
+                    <input type="number" className="field-input" style={{ width: 50 }} min={4} max={60}
+                      placeholder="14" value={section.cardBracketSize ?? ''} onChange={(e) => updateCreditsSection(si, { cardBracketSize: e.target.value === '' ? undefined : Math.max(4, parseInt(e.target.value, 10) || 14) })} />
+                  </label>
+                )}
+              </div>
+              {/* Gap/padding/margin/border/background/logo-size — every
+                  layout now, not just grid (see CreditsSection's own doc
+                  comments: unset keeps each layout's original look —
+                  grid's own plain-card default, every other layout's own
+                  chrome-less default — exactly as before this block
+                  applied to them too). */}
+              <div className="field-row" style={{ display: 'flex', flexDirection: 'row', padding: 0, marginTop: 4, gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
+                <label style={{ display: 'flex', alignItems: 'center', gap: 4, fontSize: 11, color: 'var(--text-secondary)' }}>
+                  Row gap
+                  <input type="number" className="field-input" style={{ width: 50 }} min={0}
+                    placeholder="auto" value={section.rowGap ?? ''} onChange={(e) => updateCreditsSection(si, { rowGap: e.target.value === '' ? undefined : Math.max(0, parseInt(e.target.value, 10) || 0) })} />
+                </label>
+                <label style={{ display: 'flex', alignItems: 'center', gap: 4, fontSize: 11, color: 'var(--text-secondary)' }}>
+                  Column gap
+                  <input type="number" className="field-input" style={{ width: 50 }} min={0}
+                    placeholder="= row" value={section.columnGap ?? ''} onChange={(e) => updateCreditsSection(si, { columnGap: e.target.value === '' ? undefined : Math.max(0, parseInt(e.target.value, 10) || 0) })} />
+                </label>
+                <label style={{ display: 'flex', alignItems: 'center', gap: 4, fontSize: 11, color: 'var(--text-secondary)' }} title="Extra outer spacing around EACH entry, on top of the gaps above.">
+                  Margin
+                  <input type="number" className="field-input" style={{ width: 50 }} min={0}
+                    placeholder="0" value={section.margin ?? ''} onChange={(e) => updateCreditsSection(si, { margin: e.target.value === '' ? undefined : Math.max(0, parseInt(e.target.value, 10) || 0) })} />
+                </label>
+                <label style={{ display: 'flex', alignItems: 'center', gap: 4, fontSize: 11, color: 'var(--text-secondary)' }}>
+                  Padding
+                  <input type="number" className="field-input" style={{ width: 50 }} min={0}
+                    placeholder={section.layout === 'grid' ? '12' : '0'} value={section.cardPadding ?? ''} onChange={(e) => updateCreditsSection(si, { cardPadding: e.target.value === '' ? undefined : Math.max(0, parseInt(e.target.value, 10) || 0) })} />
+                </label>
+                <label style={{ display: 'flex', alignItems: 'center', gap: 4, fontSize: 11, color: 'var(--text-secondary)' }}>
+                  Corner radius
+                  <input type="number" className="field-input" style={{ width: 50 }} min={0}
+                    placeholder={section.layout === 'grid' ? '8' : '0'} value={section.cardRadius ?? ''} onChange={(e) => updateCreditsSection(si, { cardRadius: e.target.value === '' ? undefined : Math.max(0, parseInt(e.target.value, 10) || 0) })} />
+                </label>
+              </div>
+              <div className="field-row" style={{ display: 'flex', flexDirection: 'row', padding: 0, marginTop: 4, gap: 4, alignItems: 'center' }}>
+                <input className="field-input" placeholder="Background (e.g. rgba(255,255,255,0.06))" value={section.cardBg ?? ''} onChange={(e) => updateCreditsSection(si, { cardBg: e.target.value || undefined })} />
+                <input className="field-input" placeholder="Border color (e.g. rgba(255,255,255,0.14))" value={section.cardBorderColor ?? ''} onChange={(e) => updateCreditsSection(si, { cardBorderColor: e.target.value || undefined })} />
+                <label style={{ display: 'flex', alignItems: 'center', gap: 4, fontSize: 11, color: 'var(--text-secondary)', flexShrink: 0 }}>
+                  Width
+                  <input type="number" className="field-input" style={{ width: 44 }} min={0}
+                    placeholder="1" value={section.cardBorderWidth ?? ''} onChange={(e) => updateCreditsSection(si, { cardBorderWidth: e.target.value === '' ? undefined : Math.max(0, parseInt(e.target.value, 10) || 0) })} />
+                </label>
+              </div>
+              <div className="field-row" style={{ display: 'flex', flexDirection: 'row', padding: 0, marginTop: 4, gap: 10, alignItems: 'center' }} title="Caps a logo entry's own rendered size for just this section — overrides the element-wide Logo Height above (see its own field for this section's logos specifically).">
+                <label style={{ display: 'flex', alignItems: 'center', gap: 4, fontSize: 11, color: 'var(--text-secondary)' }}>
+                  Logo max W
+                  <input type="number" className="field-input" style={{ width: 50 }} min={0}
+                    placeholder="auto" value={section.logoMaxWidth ?? ''} onChange={(e) => updateCreditsSection(si, { logoMaxWidth: e.target.value === '' ? undefined : Math.max(0, parseInt(e.target.value, 10) || 0) })} />
+                </label>
+                <label style={{ display: 'flex', alignItems: 'center', gap: 4, fontSize: 11, color: 'var(--text-secondary)' }}>
+                  Logo max H
+                  <input type="number" className="field-input" style={{ width: 50 }} min={0}
+                    placeholder="auto" value={section.logoMaxHeight ?? ''} onChange={(e) => updateCreditsSection(si, { logoMaxHeight: e.target.value === '' ? undefined : Math.max(0, parseInt(e.target.value, 10) || 0) })} />
+                </label>
               </div>
               {section.entries.map((entry, ei) => (
                 <div key={entry.id} className="field-row" style={{ display: 'flex', flexDirection: 'row', padding: 0, marginTop: 4, gap: 4, alignItems: 'center' }}>
@@ -5396,6 +5515,30 @@ function ElementInspector({ el, elements, otherWidgets, onConfigChange, onBindin
                 </div>
               ))}
               <button className="cgo-copy-btn" style={{ marginTop: 6 }} onClick={() => addCreditsEntry(si)}><PlusIcon size={11} strokeWidth={2} /> Add Credit</button>
+
+              {section.quote ? (
+                <div style={{ border: '1px solid var(--border)', borderRadius: 6, padding: 8, marginTop: 8 }}>
+                  <div className="field-row" style={{ display: 'flex', flexDirection: 'row', padding: 0, gap: 4, alignItems: 'center' }}>
+                    <span style={{ fontSize: 11, color: 'var(--text-secondary)', flex: 1 }}>Quote</span>
+                    <button className="cgo-copy-btn" onClick={() => updateCreditsSection(si, { quote: undefined })} title="Remove quote"><X size={12} strokeWidth={2} /></button>
+                  </div>
+                  <div className="field-row" style={{ display: 'flex', flexDirection: 'row', padding: 0, marginTop: 4, gap: 4, alignItems: 'center' }}>
+                    <label style={{ display: 'flex', alignItems: 'center', gap: 4, fontSize: 11, color: 'var(--text-secondary)' }}>
+                      Rating
+                      <input type="number" className="field-input" style={{ width: 44 }} min={0} max={5}
+                        value={section.quote.rating ?? 0} onChange={(e) => updateCreditsSection(si, { quote: { ...section.quote!, rating: Math.max(0, Math.min(5, parseInt(e.target.value, 10) || 0)) } })} />
+                    </label>
+                  </div>
+                  <div className="field-row" style={{ padding: 0, marginTop: 4 }}>
+                    <input className="field-input" placeholder="Quote text" value={section.quote.text} onChange={(e) => updateCreditsSection(si, { quote: { ...section.quote!, text: e.target.value } })} />
+                  </div>
+                  <div className="field-row" style={{ padding: 0, marginTop: 4 }}>
+                    <input className="field-input" placeholder="Attribution (optional — e.g. a critic/outlet name)" value={section.quote.attribution ?? ''} onChange={(e) => updateCreditsSection(si, { quote: { ...section.quote!, attribution: e.target.value || undefined } })} />
+                  </div>
+                </div>
+              ) : (
+                <button className="cgo-copy-btn" style={{ marginTop: 6, marginLeft: 6 }} onClick={() => updateCreditsSection(si, { quote: { text: '' } })}><PlusIcon size={11} strokeWidth={2} /> Add Quote</button>
+              )}
             </div>
           ))}
         </>
@@ -5622,6 +5765,14 @@ function ElementInspector({ el, elements, otherWidgets, onConfigChange, onBindin
           <div className="field-row">
             <label className="field-label">Location Y</label>
             <input className="field-input" type="number" value={Math.round(el.y)} onChange={(e) => onPositionChange(el.x, Number(e.target.value) || 0)} />
+          </div>
+          <div className="field-row" title="Pins this element's x to 0 and its w to whatever its container (the template canvas, or its parent element) measures right now, every render — a render-time-only override, so Location X/Width above stay exactly what they were if you turn this back off.">
+            <label className="field-label">Full Width</label>
+            <input type="checkbox" checked={!!el.fullWidth} onChange={(e) => onFullSizeChange({ fullWidth: e.target.checked })} />
+          </div>
+          <div className="field-row" title="Same as Full Width, for y/h against the container's height instead.">
+            <label className="field-label">Full Height</label>
+            <input type="checkbox" checked={!!el.fullHeight} onChange={(e) => onFullSizeChange({ fullHeight: e.target.checked })} />
           </div>
           <div className="field-row" title="Pushes the element forward (+) or back (-) along the shared 3D space's depth axis, in px — no ordinary 2D equivalent, unlike X/Y above.">
             <label className="field-label">Location Z</label>

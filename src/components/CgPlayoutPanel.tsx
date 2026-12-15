@@ -27,9 +27,17 @@ export function CgPlayoutPanel() {
   const { pages, libraryPages } = useCanvasStore();
   const layers = useCgPlayoutStore((s) => s.layers);
   const { loadLayer, playLayer, stopLayer, clearLayer, continueLayer } = useCgPlayoutStore();
-  const { cgPlayoutSidebarCollapsed, setCgPlayoutSidebarCollapsed, cgMonitorBg, setCgMonitorBg, cgMonitorBgColor, setCgMonitorBgColor } = useAppSettings();
-
-  const [channel, setChannel] = useState(1);
+  const {
+    cgPlayoutSidebarCollapsed, setCgPlayoutSidebarCollapsed, cgMonitorBg, setCgMonitorBg, cgMonitorBgColor, setCgMonitorBgColor,
+    // Shared with CgMonitorBar.tsx's own channel picker rather than a
+    // separate local useState — this panel LOADS/PLAYS onto this channel
+    // and its own Copy/Preview Output URL act on it too, so unifying it
+    // with whichever channel the Monitor bar is watching means all three
+    // (what you're controlling, what the Monitor shows, what the URL
+    // points at) are always literally the same value, never three
+    // independently-set numbers that can quietly drift apart.
+    cgMonitorChannel: channel, setCgMonitorChannel: setChannel,
+  } = useAppSettings();
   const [layerCount, setLayerCount] = useState(4);
   const [pendingTemplate, setPendingTemplate] = useState<Record<number, string>>({});
   const [pendingTransition, setPendingTransition] = useState<Record<number, CgTransitionType>>({});

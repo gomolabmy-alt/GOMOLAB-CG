@@ -13,6 +13,7 @@
     "global-shortcut:allow-unregister",
     "core:webview:allow-create-webview-window",
     "updater:default",
-    "process:default"
+    "process:default",
+    "dialog:default"
   ]
 }

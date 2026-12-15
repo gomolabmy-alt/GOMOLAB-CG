@@ -32,10 +32,18 @@ const MAX_BOX_H_CEILING = 400;
 // hasAnimationStates/playPhase logic as CgChannelOutputPage.tsx) since it's
 // meant to show what's actually on air — its own play phase/signals come
 // straight from each layer's live `status` there's no other way to read.
+// Also applies the SAME `preloading` gate CgChannelOutputPage.tsx's own
+// PROGRAM rendering uses (see programLayers below) — status can flip to
+// 'playing' before this process's own copy of the asset has finished
+// warming, and showing it here a beat early is exactly the kind of
+// Monitor/output mismatch this bar exists to prevent.
 // PREVIEW instead has its own small local Play/Stop toggle (previewPhase
-// below) — deliberately never touching cgPlayoutStore/any layer's real
+// below) — deliberately never WRITING to cgPlayoutStore/any layer's real
 // `status`, so "just let me see the animation" can NEVER promote anything
-// to Program or otherwise affect what's actually on air.
+// to Program or otherwise affect what's actually on air. It still READS
+// real layer state though (see livePreviewLayer below): if the cued
+// template is already live on some real layer somewhere, PREVIEW joins
+// that in sync instead of ever running its own independent/restarted copy.
 export function CgMonitorBar() {
   const { cgMonitorCollapsed, setCgMonitorCollapsed, cgMonitorChannel, setCgMonitorChannel, cgMonitorBoxHeight, setCgMonitorBoxHeight } = useAppSettings();
   const { pages, libraryPages } = useCanvasStore();
@@ -59,6 +67,18 @@ export function CgMonitorBar() {
       setPreviewPhase(undefined);
     }
   }, [libraryPreviewWidgetId]);
+
+  // The cued-for-preview template may ALSO already be live on some real
+  // layer right now (any channel — an operator previewing a template while
+  // it's already on air elsewhere) — when it is, PREVIEW should just show
+  // THAT, in sync, rather than its own independent local Play/Stop
+  // (previewPhase above), which would otherwise always restart "in" from
+  // frame 0 regardless of where the live one actually is. Local Play/Stop
+  // stays exactly as before for the normal case: previewing something
+  // that ISN'T live anywhere yet.
+  const livePreviewLayer = libraryPreviewWidgetId
+    ? Object.values(layers).find((l) => l.widgetId === libraryPreviewWidgetId && l.status === 'playing' && !l.preloading)
+    : undefined;
 
   // The largest the boxes can grow before PROGRAM and PREVIEW would touch
   // both sides of the bar — measured from the bar's own actual rendered
@@ -118,7 +138,15 @@ export function CgMonitorBar() {
 
   const findWidget = (id: string) => [...pages, ...libraryPages].flatMap((p) => p.widgets).find((w) => w.id === id);
   const channelLayers = Object.values(layers).filter((l) => l.channel === cgMonitorChannel && l.widgetId);
-  const programLayers = channelLayers.filter((l) => l.status === 'playing' || l.status === 'stopping').sort((a, b) => a.layer - b.layer);
+  // Same `preloading` gate CgChannelOutputPage.tsx's own PROGRAM rendering
+  // already applies (see its own doc comment there) — status can already
+  // say 'playing' the instant ANY client's operator presses Play, before
+  // THIS process's own copy of the asset has actually finished warming.
+  // Without this, the Monitor could show a layer live a beat before the
+  // real output (this device's own output route, or a remote one still
+  // mid-preload) actually is — exactly the "doesn't mirror the output"
+  // gap this bar exists to avoid.
+  const programLayers = channelLayers.filter((l) => (l.status === 'playing' || l.status === 'stopping') && !(l.status === 'playing' && l.preloading)).sort((a, b) => a.layer - b.layer);
   const previewLayers = channelLayers.filter((l) => l.status === 'loaded').sort((a, b) => a.layer - b.layer);
   // Also clamped on render (not just at drag-time) — if the window shrinks
   // after a large size was set, the boxes shrink to fit instead of forcing
@@ -147,7 +175,7 @@ export function CgMonitorBar() {
         <div className="cgmon-box-wrap">
           <div className="cgmon-box-label-row">
             <div className="cgmon-box-label cgmon-box-label--pvw">PREVIEW</div>
-            {previewLayers.length > 0 && (
+            {previewLayers.length > 0 && !livePreviewLayer && (
               <div className="cgmon-preview-btns">
                 <button onClick={() => { setPreviewPhase('in'); setPreviewPlaySignal((n) => n + 1); }} title="Play the cued template's animation — local to this box, never affects Program">
                   <Play size={11} strokeWidth={2} />
@@ -159,7 +187,28 @@ export function CgMonitorBar() {
             )}
           </div>
           <MonitorBox layers={previewLayers} findWidget={findWidget} boxW={boxW} boxH={boxH}
-            animFor={() => (previewPhase ? { playPhase: previewPhase, playSignal: previewPlaySignal } : {})}
+            animFor={() => {
+              // Already live elsewhere — join it exactly, same shape PROGRAM's
+              // own animFor below builds for that layer, instead of ever
+              // restarting it independently.
+              if (livePreviewLayer) {
+                return { playPhase: 'in', continueSignal: livePreviewLayer.continueSignal, loopSignal: livePreviewLayer.loopSignal, playSignal: livePreviewLayer.playSignal, playStartedAt: livePreviewLayer.playStartedAt, dataPatch: livePreviewLayer.dataPatch };
+              }
+              return previewPhase ? { playPhase: previewPhase, playSignal: previewPlaySignal } : {};
+            }}
+            // Forces a clean remount the INSTANT this box switches into (or
+            // between) joining a live layer — this slot's own CgTemplateWidget
+            // instance otherwise stays mounted indefinitely (same `${channel}-
+            // ${layer}` key the whole time this reserved preview layer exists),
+            // so its internal hasActivatedRef/mountedAtRef refs could still be
+            // "used up" from an EARLIER, unrelated local Play press (the small
+            // ▶ button above) by the time a real live session actually starts
+            // — stale state from that earlier press, not this moment, was
+            // what decided whether THIS join renders as a fresh start or not,
+            // which is exactly the kind of "sometimes in sync, sometimes not"
+            // mismatch a remount makes impossible: a brand new instance always
+            // computes isLateJoin from a true clean slate.
+            remountKey={(l) => `${l.widgetId}-${livePreviewLayer ? `live-${livePreviewLayer.playStartedAt}` : 'local'}`}
           />
         </div>
 
@@ -182,28 +231,44 @@ export function CgMonitorBar() {
   );
 }
 
-function MonitorBox({ layers, findWidget, boxW, boxH, animFor }: {
+function MonitorBox({ layers, findWidget, boxW, boxH, animFor, remountKey }: {
   layers: CgLayer[];
   findWidget: (id: string) => CanvasWidget | undefined;
   boxW: number; boxH: number;
+  /** Appended to this layer's own key — PROGRAM leaves it unset (its
+   *  `${channel}-${layer}` key already stays stable across a repeat Play
+   *  press on purpose, restarting via playSignal in place rather than a
+   *  full remount). PREVIEW sets it (see its own call site's doc comment)
+   *  so switching which template is cued, or starting to join vs stop
+   *  joining a live layer, always gets a provably clean instance instead of
+   *  risking stale internal refs from whatever this box was doing before. */
+  remountKey?: (l: CgLayer) => string;
   /** Returns the animation props to hand this one layer's WidgetRenderer —
    *  {} renders it at rest. PROGRAM derives playPhase from the layer's own
    *  live `status` (mirrors the real output exactly); PREVIEW's own caller
    *  instead returns ONE shared local phase/signal for every cued layer
    *  alike, regardless of `l` — see CgMonitorBar's own previewPhase doc
    *  comment for why that's local-only state, never cgPlayoutStore's. */
-  animFor: (l: CgLayer) => { playPhase?: 'in' | 'out'; continueSignal?: number; loopSignal?: number; playSignal?: number; playStartedAt?: number };
+  /** `dataPatch` overrides which per-instance data patch to render with —
+   *  PROGRAM leaves this unset (`l.dataPatch`, the layer's own, is already
+   *  the live one); PREVIEW sets it to the matching live layer's own
+   *  dataPatch when the cued template is ALSO playing live elsewhere, so a
+   *  bound element (real team names/logos patched in for that specific
+   *  play) shows the SAME content Program does instead of the template's
+   *  raw, unpatched (often blank-looking) authored defaults. */
+  animFor: (l: CgLayer) => { playPhase?: 'in' | 'out'; continueSignal?: number; loopSignal?: number; playSignal?: number; playStartedAt?: number; dataPatch?: Record<string, any> };
 }) {
   return (
     <div className="cgmon-box" style={{ width: boxW, height: boxH }}>
       {layers.map((l) => {
         const widget = findWidget(l.widgetId!);
         if (!widget) return null;
-        const pinned = { ...widget, x: 0, y: 0, config: { ...widget.config, ...l.dataPatch } };
+        const { dataPatch: animDataPatch, ...animProps } = animFor(l);
+        const pinned = { ...widget, x: 0, y: 0, config: { ...widget.config, ...(animDataPatch ?? l.dataPatch) } };
         const scale = Math.min(boxW / widget.w, boxH / widget.h, 1);
-        const anim = hasAnimationStates(widget) ? animFor(l) : {};
+        const anim = hasAnimationStates(widget) ? animProps : {};
         return (
-          <div key={`${l.channel}-${l.layer}`} className="cgmon-box-layer" style={{ zIndex: l.layer }}>
+          <div key={`${l.channel}-${l.layer}${remountKey ? `-${remountKey(l)}` : ''}`} className="cgmon-box-layer" style={{ zIndex: l.layer }}>
             <div style={{ width: widget.w, height: widget.h, transform: `scale(${scale})` }}>
               <WidgetRenderer widget={pinned} outputOnly {...anim} />
             </div>

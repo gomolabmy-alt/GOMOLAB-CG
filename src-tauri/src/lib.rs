@@ -34,6 +34,7 @@ pub fn run() {
         // that second process would try to rebind the fixed sync-server
         // ports below (see server::start_servers) and collide.
         .plugin(tauri_plugin_single_instance::init(|_app, _argv, _cwd| {}))
+        .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_deep_link::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_os::init())
@@ -152,7 +153,6 @@ pub fn run() {
             commands::toggle_commentator,
             commands::toggle_amcp,
             commands::set_sleep_block,
-            commands::open_image_dialog,
             commands::pick_sequence_frames,
             commands::save_sequence,
             commands::save_text_file_dialog,

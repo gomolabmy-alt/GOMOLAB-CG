@@ -52,6 +52,17 @@ base64 = "0.22"
 # bmp, tga, dds, hdr, exr, qoi, avif, ff) this app only ever needs png/jpeg
 # for — decode/encode those two explicitly instead of the whole catalog.
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+# The image/logo picker's "Upload" button (LogoUrlPicker.tsx) goes through
+# this instead of a hand-rolled rfd::AsyncFileDialog call — this crate's own
+# desktop.rs already dispatches the dialog through run_on_main_thread (see
+# its own source), which is what actually makes set_parent's sheet-on-macOS
+# attachment take effect. A plain `async fn` Tauri command building+awaiting
+# an AsyncFileDialog directly (what open_image_dialog/pick_sequence_frames
+# used to do) runs on Tauri's async executor, not necessarily the main
+# thread — exactly the known rfd/Tauri failure mode where set_parent silently
+# no-ops and macOS shows the panel as its own unattached window instead of a
+# sheet on this app's window (tauri-apps/tauri#3312).
+tauri-plugin-dialog = "2"
 tauri-plugin-deep-link = "2"
 tauri-plugin-opener = "2"
 tauri-plugin-single-instance = { version = "2", features = ["deep-link"] }

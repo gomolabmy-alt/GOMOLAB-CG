@@ -16,6 +16,13 @@
   --bg-3: #222731;
   --border: #262c36;
   --border-light: #333a47;
+  /* A deliberately richer/darker-than-bg-3 card surface — CardSelect's own
+     choice-grid cards (sport/format pickers, etc.), the Logo Library
+     picker, and the Racket Scoreboard's "Live Card" layout all share this
+     one shade. Never had a light-mode counterpart (hardcoded #0d0f14
+     scattered across the stylesheet instead of this variable) — in light
+     mode that left every one of those near-black regardless of theme. */
+  --card-deep: #0d0f14;
 
   --text-primary: #e8eaed;
   --text-secondary: #8a93a3;
@@ -47,6 +54,7 @@
   --bg-3: #ffffff;
   --border: #d5d9e0;
   --border-light: #b9bfc9;
+  --card-deep: var(--bg-3);
 
   --text-primary: #14171c;
   --text-secondary: #4b5563;
@@ -630,7 +638,7 @@ button { user-select: none; -webkit-user-select: none; }
   letter-spacing: 0.3px;
   -webkit-app-region: no-drag;
 }
-.titlebar-transport-btn:hover { background: rgba(255,255,255,0.08); color: var(--text-primary); }
+.titlebar-transport-btn:hover { background: color-mix(in srgb, var(--text-primary) 8%, transparent); color: var(--text-primary); }
 .titlebar-transport-btn--rec  { background: rgba(231,76,60,0.2); border-color: #e74c3c; color: #e74c3c; }
 .titlebar-transport-btn--ftb  { background: rgba(52,52,52,0.6);  border-color: #888;    color: #ccc; }
 .titlebar-transport-btn--flash { background: rgba(46,204,113,0.2); border-color: #2ecc71; color: #2ecc71; }
@@ -650,7 +658,7 @@ button { user-select: none; -webkit-user-select: none; }
   cursor: pointer;
   -webkit-app-region: no-drag;
 }
-.titlebar-clock-btn:hover { background: rgba(255,255,255,0.08); }
+.titlebar-clock-btn:hover { background: color-mix(in srgb, var(--text-primary) 8%, transparent); }
 .titlebar-clock-time {
   font-family: var(--font-mono);
   font-size: 12px;
@@ -708,7 +716,7 @@ button { user-select: none; -webkit-user-select: none; }
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.titlebar-clock-item:hover { background: rgba(255,255,255,0.08); color: var(--text-primary); }
+.titlebar-clock-item:hover { background: color-mix(in srgb, var(--text-primary) 8%, transparent); color: var(--text-primary); }
 .titlebar-clock-item--selected { background: var(--accent); color: #fff; }
 .titlebar-clock-empty { padding: 10px 8px; font-size: 11px; color: var(--text-muted); text-align: center; }
 
@@ -727,7 +735,7 @@ button { user-select: none; -webkit-user-select: none; }
   cursor: pointer;
   -webkit-app-region: no-drag;
 }
-.titlebar-venue-btn:hover { background: rgba(255,255,255,0.08); }
+.titlebar-venue-btn:hover { background: color-mix(in srgb, var(--text-primary) 8%, transparent); }
 .titlebar-venue-label {
   font-size: 11px;
   font-weight: 600;
@@ -776,7 +784,7 @@ button { user-select: none; -webkit-user-select: none; }
   display: flex;
   align-items: center;
   gap: 6px;
-  background: rgba(255,255,255,0.05);
+  background: color-mix(in srgb, var(--text-primary) 5%, transparent);
   border: 1px solid var(--border);
   border-radius: 14px;
   padding: 3px 10px 3px 8px;
@@ -788,8 +796,8 @@ button { user-select: none; -webkit-user-select: none; }
   -webkit-app-region: no-drag;
 }
 .titlebar-vmix-chip:hover {
-  background: rgba(255,255,255,0.09);
-  border-color: rgba(255,255,255,0.2);
+  background: color-mix(in srgb, var(--text-primary) 9%, transparent);
+  border-color: color-mix(in srgb, var(--text-primary) 20%, transparent);
 }
 .titlebar-vmix-chip--connected {
   border-color: rgba(46, 204, 113, 0.4);
@@ -926,7 +934,7 @@ button { user-select: none; -webkit-user-select: none; }
   text-align: left;
   gap: 8px;
 }
-.titlebar-dropdown-item-btn:hover { background: rgba(255,255,255,0.07); }
+.titlebar-dropdown-item-btn:hover { background: color-mix(in srgb, var(--text-primary) 7%, transparent); }
 .titlebar-dropdown-item-name {
   font-size: 12px;
   font-weight: 600;
@@ -1050,8 +1058,8 @@ button { user-select: none; -webkit-user-select: none; }
 .titlebar-add-conn {
   height: 26px;
   padding: 0 10px;
-  background: rgba(255,255,255,0.05);
-  border: 1px dashed rgba(255,255,255,0.2);
+  background: color-mix(in srgb, var(--text-primary) 5%, transparent);
+  border: 1px dashed color-mix(in srgb, var(--text-primary) 20%, transparent);
   border-radius: 14px;
   color: var(--text-muted);
   font-size: 11px;
@@ -1092,7 +1100,7 @@ button { user-select: none; -webkit-user-select: none; }
   cursor: pointer;
   text-align: left;
 }
-.titlebar-conn-menu-item:hover { background: rgba(255,255,255,0.07); }
+.titlebar-conn-menu-item:hover { background: color-mix(in srgb, var(--text-primary) 7%, transparent); }
 .titlebar-conn-menu-info {
   font-size: 11px;
   font-family: var(--font-mono);
@@ -1741,17 +1749,39 @@ button { user-select: none; -webkit-user-select: none; }
 
 /* Logo library */
 /* Logo library popup — same dark "Match Settings" card design as the rest of
-   the app (CardSelect's own .tm-ms-sport-card: #0d0f14 cards, green-bright
+   the app (CardSelect's own .tm-ms-sport-card: var(--card-deep) cards, green-bright
    glow on hover/active), applied here so picking a logo reads as the same
    design instead of a plain bordered thumbnail strip it was before. Also now
    tracks the CURRENTLY-PICKED logo (--active) as a selection state, same as
    every other picker in this app — it never did before. */
+/* Centered modal + dimming backdrop (same pattern as .modal-overlay/.modal)
+   instead of an anchor-following popup — the old version opened right next
+   to whatever thumbnail/button was clicked with no backdrop behind it,
+   which on an anchor near a sidebar's edge meant it visibly overlapped
+   OTHER panel content with nothing separating the two, reading as "floating
+   outside the app" rather than a dialog that belongs to it. z-index above
+   .modal-overlay's own 9999: a "Delete image"/"Clear library" ConfirmModal
+   opened FROM this picker needs to still outrank it. */
+.logo-library-overlay {
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.7);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  z-index: 10000;
+}
 .logo-library {
-  margin-top: 8px;
   border-radius: 12px;
   padding: 10px 12px;
-  background: color-mix(in srgb, var(--bg-3) 85%, transparent);
-  border: 1px solid var(--border);
+  background: var(--bg-2);
+  border: 1px solid var(--border-light);
+  box-shadow: 0 8px 32px rgba(0, 0, 0, 0.6);
+  width: 100%;
+  max-width: 480px;
+  max-height: 80vh;
+  overflow-y: auto;
 }
 .logo-library-header { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px; flex-wrap: wrap; }
 .logo-library-title { display: flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 700; color: var(--green-bright); }
@@ -1765,13 +1795,13 @@ button { user-select: none; -webkit-user-select: none; }
   display: flex; align-items: center; justify-content: center;
   width: 22px; height: 22px;
   border: 1.5px solid var(--border); border-radius: 6px;
-  background: #0d0f14; color: var(--text-muted);
+  background: var(--card-deep); color: var(--text-muted);
   cursor: pointer; transition: border-color 0.12s, background 0.12s, color 0.12s;
 }
 .logo-library-view-btn:hover { color: var(--text-primary); }
 .logo-library-view-btn--active {
   border-color: var(--green-bright); color: var(--green-bright);
-  background: color-mix(in srgb, var(--green-bright) 14%, #0d0f14);
+  background: color-mix(in srgb, var(--green-bright) 14%, var(--card-deep));
 }
 
 .logo-library-grid { display: flex; flex-wrap: wrap; gap: 8px; }
@@ -1780,13 +1810,13 @@ button { user-select: none; -webkit-user-select: none; }
   display: flex; flex-direction: column; align-items: center; gap: 4px;
   padding: 8px 6px;
   border-radius: 12px; border: 1.5px solid var(--border);
-  background: #0d0f14; cursor: pointer;
+  background: var(--card-deep); cursor: pointer;
   transition: border-color 0.12s, background 0.12s, box-shadow 0.12s, color 0.12s;
 }
 .logo-library-item:hover { border-color: color-mix(in srgb, var(--green-bright) 50%, var(--border)); }
 .logo-library-item--active {
   border-color: var(--green-bright);
-  background: color-mix(in srgb, var(--green-bright) 14%, #0d0f14);
+  background: color-mix(in srgb, var(--green-bright) 14%, var(--card-deep));
   box-shadow: 0 0 10px color-mix(in srgb, var(--green-bright) 40%, transparent);
 }
 .logo-library-thumb { width: 56px; height: 36px; object-fit: contain; display: block; border-radius: 6px; background: rgba(255,255,255,.04); flex-shrink: 0; }
@@ -1808,13 +1838,13 @@ button { user-select: none; -webkit-user-select: none; }
   position: relative; display: flex; align-items: center; gap: 8px;
   padding: 5px 8px;
   border-radius: 8px; border: 1.5px solid var(--border);
-  background: #0d0f14; cursor: pointer;
+  background: var(--card-deep); cursor: pointer;
   transition: border-color 0.12s, background 0.12s, box-shadow 0.12s;
 }
 .logo-library-row:hover { border-color: color-mix(in srgb, var(--green-bright) 50%, var(--border)); }
 .logo-library-row--active {
   border-color: var(--green-bright);
-  background: color-mix(in srgb, var(--green-bright) 14%, #0d0f14);
+  background: color-mix(in srgb, var(--green-bright) 14%, var(--card-deep));
   box-shadow: 0 0 10px color-mix(in srgb, var(--green-bright) 40%, transparent);
 }
 .logo-library-row .logo-library-thumb { width: 36px; height: 26px; }
@@ -9230,6 +9260,45 @@ input.wgt-score-mtf::placeholder { color: var(--text-muted); opacity: 0.35; }
 .tally-badge--pgm { background: var(--active-color); color: #fff; }
 .tally-badge--prv { background: var(--preview-color); color: #000; }
 
+/* ─── Widget: Preview Monitor ────────────────────────────────────────── */
+.wgt-preview-monitor {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  border-radius: 6px;
+  background: #000;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.wgt-preview-monitor-img { width: 100%; height: 100%; object-fit: contain; }
+.wgt-preview-monitor-placeholder {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  color: var(--text-muted);
+  font-size: 11px;
+  text-align: center;
+  padding: 8px;
+}
+.wgt-preview-monitor-label {
+  position: absolute;
+  left: 4px;
+  bottom: 4px;
+  font-size: 10px;
+  font-weight: 700;
+  color: #fff;
+  background: rgba(0, 0, 0, 0.55);
+  padding: 1px 6px;
+  border-radius: 3px;
+  max-width: calc(100% - 8px);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 /* ─── Widget: Transitions ────────────────────────────────────────────── */
 .wgt-trans {
   display: flex;
@@ -13624,7 +13693,7 @@ input.tm-pl-cell--stat {
   padding: 12px 8px;
   border-radius: 12px;
   border: 1.5px solid var(--border);
-  background: #0d0f14;
+  background: var(--card-deep);
   color: var(--text-secondary);
   cursor: pointer;
   transition: border-color 0.12s, background 0.12s, box-shadow 0.12s, color 0.12s;
@@ -13632,7 +13701,7 @@ input.tm-pl-cell--stat {
 .tm-ms-sport-card:hover { border-color: color-mix(in srgb, var(--green-bright) 50%, var(--border)); color: var(--text-primary); }
 .tm-ms-sport-card--active {
   border-color: var(--green-bright);
-  background: color-mix(in srgb, var(--green-bright) 14%, #0d0f14);
+  background: color-mix(in srgb, var(--green-bright) 14%, var(--card-deep));
   color: var(--green-bright);
   box-shadow: 0 0 10px color-mix(in srgb, var(--green-bright) 40%, transparent);
 }
@@ -13668,7 +13737,7 @@ input.tm-pl-cell--stat {
   padding: 10px 14px;
   border-radius: 999px;
   border: 1.5px solid var(--border);
-  background: #0d0f14;
+  background: var(--card-deep);
   color: var(--text-secondary);
   font-size: 13px; font-weight: 600;
   cursor: pointer;
@@ -13677,7 +13746,7 @@ input.tm-pl-cell--stat {
 .tm-ms-duration-pill:hover { border-color: color-mix(in srgb, var(--green-bright) 50%, var(--border)); color: var(--text-primary); }
 .tm-ms-duration-pill--active {
   border-color: var(--green-bright);
-  background: color-mix(in srgb, var(--green-bright) 16%, #0d0f14);
+  background: color-mix(in srgb, var(--green-bright) 16%, var(--card-deep));
   color: var(--green-bright);
 }
 .tm-ms-duration-badge {
@@ -14196,6 +14265,31 @@ input.tm-pl-cell--stat {
   padding: 12px 14px; display: flex; flex-direction: column; gap: 10px;
 }
 .tm-draw-section-title { font-size: 13px; font-weight: 800; color: var(--text-primary); }
+
+/* ── Bracket Draw modal (Bracket tab's "Draw Entry Seeding") ─────────── */
+.tm-draw-bracket-modal { max-width: 640px; }
+.tm-draw-bracket-cols { display: flex; gap: 16px; }
+.tm-draw-bracket-col { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 10px; }
+.tm-draw-bracket-pot { display: flex; flex-direction: column; gap: 4px; }
+.tm-draw-bracket-pot-title { font-size: 11px; font-weight: 700; color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.3px; }
+.tm-draw-bracket-chip {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  text-align: left;
+  padding: 5px 8px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: var(--bg-3);
+  color: var(--text-primary);
+  font-size: 12px;
+  cursor: pointer;
+}
+.tm-draw-bracket-chip:disabled { cursor: default; }
+.tm-draw-bracket-chip--done { opacity: 0.5; }
+.tm-draw-bracket-chip--armed { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+.tm-draw-bracket-chip-pool { margin-left: auto; flex-shrink: 0; font-size: 10px; color: var(--text-muted); }
 .tm-draw-section-toggle {
   border: none; background: none; cursor: pointer; padding: 0; text-align: left; width: 100%;
 }
@@ -14433,6 +14527,30 @@ input.tm-pl-cell--stat {
   position: relative;
   flex-shrink: 0;
 }
+/* ── Standalone placement round-robin's own final-ranking table (e.g.
+   "13th-15th Placing") — shown above the bracket column itself, same idea
+   as a pool's Standings table, since there's no bracket progression/winner
+   to show there, just a final order once its matches are played. ── */
+.tm-bracket-placement-standings {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-bottom: 14px;
+  max-width: 360px;
+}
+.tm-bracket-placement-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg-3);
+  font-size: 13px;
+}
+.tm-bracket-placement-rank { font-weight: 800; color: var(--text-muted); width: 36px; flex-shrink: 0; }
+.tm-bracket-placement-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+.tm-bracket-placement-pts { font-size: 11px; color: var(--text-muted); flex-shrink: 0; }
 .tm-bracket-lines { overflow: visible; }
 .tm-bracket-line {
   stroke: var(--border-light);
@@ -14531,6 +14649,128 @@ input.tm-pl-cell--stat {
   color: var(--text-primary);
   padding: 0 4px;
 }
+
+/* ── Schedule Flow View (Bracket tab's "whole category" diagram) ─────────── */
+.tm-flow-view { display: flex; flex-direction: column; gap: 8px; height: 640px; min-height: 420px; }
+.tm-flow-toolbar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.tm-flow-toolbar-hint { font-size: 12px; color: var(--text-muted); }
+.tm-flow-toolbar-count { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; color: #f59e0b; font-weight: 600; }
+.tm-flow-canvas { flex: 1; min-height: 0; border: 1px solid var(--border); border-radius: 6px; background: var(--bg-2); }
+.tm-flow-node {
+  position: relative;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg-3);
+  font-size: 12px;
+  width: 200px;
+}
+.tm-flow-node-title { border-radius: 5px 5px 0 0; }
+.tm-flow-node--pool { width: 170px; }
+.tm-flow-node-title {
+  padding: 6px 8px;
+  font-weight: 600;
+  background: var(--bg-1);
+  border-bottom: 1px solid var(--border);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.tm-flow-node-title--clickable { cursor: pointer; }
+.tm-flow-node-title--clickable:hover { background: var(--bg-2); }
+.tm-flow-node-title--clickable span { overflow: hidden; text-overflow: ellipsis; }
+.tm-flow-node-subtitle { font-weight: 400; color: var(--text-muted); font-size: 10px; }
+.tm-flow-node-meta {
+  padding: 3px 8px;
+  font-size: 10px;
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  border-bottom: 1px solid var(--border);
+}
+.tm-flow-pool-rank {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 8px;
+  position: relative;
+  min-height: 24px;
+}
+.tm-flow-pool-rank-label { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tm-flow-slot {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 7px 8px;
+  position: relative;
+  border-top: 1px solid var(--border);
+}
+.tm-flow-slot--draft { background: rgba(245, 158, 11, 0.12); }
+.tm-flow-slot-label {
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.tm-flow-slot-select { flex: 1; min-width: 0; font-size: 11px; background: var(--bg-2); color: var(--text-primary); border: 1px solid var(--border); border-radius: 3px; }
+.tm-flow-slot-btn {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  border-radius: 3px;
+}
+.tm-flow-slot-btn:hover { background: var(--bg-2); color: var(--text-primary); }
+.tm-flow-handle { width: 7px !important; height: 7px !important; background: var(--text-muted) !important; border: none !important; }
+.tm-flow-fields {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 8px;
+  border-top: 1px solid var(--border);
+  background: var(--bg-2);
+}
+.tm-flow-field { display: flex; align-items: center; gap: 6px; font-size: 10px; color: var(--text-muted); }
+.tm-flow-field > span:first-child { flex-shrink: 0; width: 50px; }
+.tm-flow-field input {
+  flex: 1;
+  min-width: 0;
+  font-size: 11px;
+  background: var(--bg-3);
+  color: var(--text-primary);
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  padding: 2px 4px;
+}
+.tm-flow-field-value {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-primary);
+  font-size: 11px;
+}
+.tm-flow-pool-fixtures { border-top: 1px solid var(--border); padding: 4px 0; }
+.tm-flow-pool-fixture { padding: 5px 8px; border-bottom: 1px solid var(--border); }
+.tm-flow-pool-fixture:last-child { border-bottom: none; }
+.tm-flow-pool-fixture-round { font-size: 10px; color: var(--text-muted); margin-bottom: 2px; }
+.tm-flow-pool-fixture-teams { display: flex; align-items: center; gap: 5px; font-size: 11px; }
+.tm-flow-pool-fixture-teams span:first-child, .tm-flow-pool-fixture-teams span:last-child { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tm-flow-pool-fixture-vs { color: var(--text-muted); font-size: 10px; flex-shrink: 0; }
+.tm-flow-pool-fixture-score { font-weight: 600; color: var(--accent); flex-shrink: 0; }
+.tm-flow-pool-fixture-meta { font-size: 9px; color: var(--text-muted); margin-top: 2px; }
+.tm-flow-pool-fixture-empty { padding: 8px; font-size: 11px; color: var(--text-muted); text-align: center; }
 
 /* ── Team info popup (Standings + Bracket "click a team") ───────────────── */
 .tm-team-info-modal {
@@ -14982,7 +15222,7 @@ input.tm-pl-cell--stat {
 .notif-close:hover { color: var(--text-primary); }
 .notif-progress {
   height: 3px;
-  background: rgba(255,255,255,0.07);
+  background: color-mix(in srgb, var(--text-primary) 7%, transparent);
 }
 .notif-progress-bar {
   height: 100%;
@@ -17554,8 +17794,8 @@ input.tm-pl-cell--stat {
 .wgt-racket-lc-setlabel { font-size: 11px; color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.05em; margin-bottom: 4px; }
 .wgt-racket-lc-card {
   width: 100%;
-  background: #0d0f14;
-  border: 1px solid rgba(255,255,255,0.06);
+  background: var(--card-deep);
+  border: 1px solid var(--border);
   border-radius: 16px;
   padding: 14px 16px;
   display: flex; flex-direction: column; gap: 10px;
@@ -17603,7 +17843,7 @@ input.tm-pl-cell--stat {
 .wgt-racket-lc-card .wgt-racket-point-btn--minus { flex: 0 0 auto; width: 44px; border-radius: 999px; }
 .wgt-racket-lc-card .wgt-score-undo {
   width: 34px; height: 34px; border-radius: 50%;
-  background: rgba(255,255,255,0.08); color: var(--text-secondary);
+  background: color-mix(in srgb, var(--text-primary) 8%, transparent); color: var(--text-secondary);
   display: flex; align-items: center; justify-content: center; flex-shrink: 0;
 }
 .wgt-racket-lc-completed { width: 100%; display: flex; flex-direction: column; gap: 8px; margin-top: 4px; }
@@ -17612,7 +17852,7 @@ input.tm-pl-cell--stat {
 .wgt-racket-lc-completed-pill {
   display: flex; flex-direction: column; align-items: center; gap: 3px;
   border: 1.5px solid; border-radius: 12px;
-  background: #0d0f14;
+  background: var(--card-deep);
   padding: 8px 16px;
   min-width: 56px;
   font-size: 19px; font-weight: 800;

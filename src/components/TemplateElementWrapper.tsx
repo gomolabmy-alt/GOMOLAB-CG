@@ -186,8 +186,14 @@ export function TemplateElementWrapper({ x, y, w, h, selected, canvasW, canvasH,
   const onDragMove = (e: React.PointerEvent) => {
     if (!dragRef.current) return;
     const { sx, sy, ox, oy } = dragRef.current;
-    const rawX = Math.max(0, Math.min(ox + (e.clientX - sx) / zoom, canvasW - w));
-    const rawY = Math.max(0, Math.min(oy + (e.clientY - sy) / zoom, canvasH - h));
+    // Deliberately UNCLAMPED — an element can be dragged partially or
+    // fully off the canvas (e.g. staged off-screen before animating in,
+    // or a decorative element meant to bleed past the edge). Used to clamp
+    // to [0, canvasW-w]/[0, canvasH-h]; canvasW/canvasH are kept as props
+    // purely for the snap-guide math below (the canvas's own edges/center
+    // are still valid snap targets even for an off-canvas element).
+    const rawX = ox + (e.clientX - sx) / zoom;
+    const rawY = oy + (e.clientY - sy) / zoom;
     const snapX = applyAxisSnap(rawX, [rawX, rawX + w / 2, rawX + w], guides?.vLines ?? []);
     const snapY = applyAxisSnap(rawY, [rawY, rawY + h / 2, rawY + h], guides?.hLines ?? []);
     reportGuides(snapX.line, snapY.line);
@@ -212,8 +218,14 @@ export function TemplateElementWrapper({ x, y, w, h, selected, canvasW, canvasH,
   const onResizeMove = (e: React.PointerEvent) => {
     if (!resizeRef.current) return;
     const { sx, sy, ow, oh } = resizeRef.current;
-    const rawW = Math.max(10, Math.min(ow + (e.clientX - sx) / zoom, canvasW - x));
-    const rawH = Math.max(10, Math.min(oh + (e.clientY - sy) / zoom, canvasH - y));
+    // Minimum size floor only now — the old upper bound (canvasW - x /
+    // canvasH - y) assumed the element's own origin was always inside the
+    // canvas, which no longer holds now that dragging off-canvas is
+    // allowed (see onDragMove above); capping growth to the canvas edge
+    // doesn't make sense once the element itself might not even start
+    // there.
+    const rawW = Math.max(10, ow + (e.clientX - sx) / zoom);
+    const rawH = Math.max(10, oh + (e.clientY - sy) / zoom);
     // Only the right/bottom edges are meaningful to snap here (this handle
     // only ever resizes from the bottom-right corner) — x/y (top-left)
     // stay fixed during a resize, so the box's own center also moves as it

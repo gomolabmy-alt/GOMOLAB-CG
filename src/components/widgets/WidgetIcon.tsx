@@ -5,7 +5,7 @@ import {
   Timer, SlidersHorizontal, Volume2, Layers, Tag, Radio,
   Repeat2, LayoutGrid, AlignLeft, Shield, Square,
   Clock, List, Image, ListOrdered, CalendarClock, BarChart3, Network, TrendingUp,
-  Swords, IdCard, ListChecks, Medal, Award, Table2, PenTool,
+  Swords, IdCard, ListChecks, Medal, Award, Table2, PenTool, Monitor,
 } from 'lucide-react';
 import type { WidgetType } from '../../types/canvas';
 
@@ -50,6 +50,7 @@ const ICON_MAP: Record<WidgetType, LucideIcon> = {
   'player-highlight':    Award,
   'group-standings':     Table2,
   'cg-template':         PenTool,
+  'preview-monitor':     Monitor,
 };
 
 interface Props {

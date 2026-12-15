@@ -40,7 +40,8 @@ export type WidgetType =
   | 'player-highlight'
   | 'group-standings'
   | 'racket-scoreboard'
-  | 'cg-template';
+  | 'cg-template'
+  | 'preview-monitor';
 
 export type TimelineEventType = 'score' | 'yellow-card' | 'orange-card' | 'red-card' | 'substitution' | 'period' | 'custom';
 
@@ -168,6 +169,21 @@ export interface TemplateElement {
   id: string;
   kind: 'text' | 'image' | 'rect' | 'sequence' | 'shape' | 'ticker' | 'statbar' | 'imagePlaylist' | 'cardCarousel' | 'sound' | 'nestedTemplate' | 'credits' | 'matchSchedule' | 'standings' | 'bracket';
   x: number; y: number; w: number; h: number;
+  /** When true, this element's EFFECTIVE x/w always spans the full width of
+   *  its container (the template canvas for a top-level element, or the
+   *  parent element's own w for a nested child) edge-to-edge — x pins to 0,
+   *  w tracks the container's width live, even if that size changes later
+   *  (e.g. the template canvas itself gets resized). The STORED x/w are
+   *  left untouched (whatever a drag/resize last set) so turning this back
+   *  off restores exactly what they were — see lib/templateGeometry.ts's
+   *  resolveElementBox, the one place every renderer (Designer canvas,
+   *  real CgTemplateWidget.tsx output) reads x/y/w/h through. */
+  fullWidth?: boolean;
+  /** Same idea as `fullWidth`, for the vertical axis (y pins to 0, h tracks
+   *  the container's height). Independent of `fullWidth` — an element can
+   *  be full-width, full-height, both (a true full-bleed background), or
+   *  neither. */
+  fullHeight?: boolean;
   /** 'text'/'image' reuse LabelWidget's/ImageDisplayWidget's own config
    *  field names verbatim (text/fontSize/color/bgColor/align/bold,
    *  imageUrl/objectFit/bgColor/caption) so their render logic and
@@ -795,6 +811,18 @@ export interface CreditsEntry {
   logoUrl?: string;
 }
 
+/** A pull-quote module attachable to a CreditsSection — renders ABOVE that
+ *  section's entries (or standalone if the section has zero entries), e.g.
+ *  a critic blurb + star rating before a "CAST" block. Absent (the
+ *  default) renders nothing extra, same as before this field existed. */
+export interface CreditsQuote {
+  /** 0-5 filled stars (rest render outline) — 0/undefined hides the star
+   *  row entirely while still showing text/attribution. */
+  rating?: number;
+  text: string;
+  attribution?: string;
+}
+
 /** One named block within a kind:'credits' element's own `config.sections`
  *  — "DIRECTED BY", "CAST", "SPONSORS", or anything else an operator wants
  *  ("SPECIAL THANKS", a department, a venue) — there's no fixed catalog,
@@ -806,6 +834,85 @@ export interface CreditsSection {
   id: string;
   title?: string;
   entries: CreditsEntry[];
+  /** 'list' (the default/original look) stacks entries one per line, same
+   *  as before this field existed. 'grid' wraps entries into a responsive
+   *  grid of bordered cards instead — meant for a section with MANY same-
+   *  shaped entries (a long sponsor-logo wall, a big cast list) where one
+   *  single-file column would scroll on forever. 'columns' — like 'grid'
+   *  but entries flow COLUMN-major (first chunk fills column 1 top-to-
+   *  bottom, next chunk fills column 2, etc.) rather than row-major wrap,
+   *  and renders plain role/name text with NO card chrome — for a
+   *  "Directed By / Edited By | Written By / Produced By" stacked-pairs
+   *  look. 'logoRow' — a single tight wrapping row of entries (meant for
+   *  logo-only entries, see CreditsEntry's own `logoUrl`), no card chrome,
+   *  no big grid gaps — for a festival-laurel badge strip. Unset behaves
+   *  exactly like 'list' did before, so no existing credits roll changes
+   *  look. */
+  layout?: 'list' | 'grid' | 'columns' | 'logoRow';
+  /** Grid layout: how many cards per row; entries wrap onto a new row once
+   *  a row fills. Columns layout: how many columns to chunk entries into
+   *  (column-major). Unset defaults to 3 for grid, 2 for columns (see
+   *  creditsStyleFromConfig equivalent defaults in creditsView.tsx). */
+  columns?: number;
+  /** Gap between rows/stacked entries, in px — every layout (list's own
+   *  stacking, grid's row wrap, columns' vertical stack within a column,
+   *  logoRow's wrap onto a new line). Falls back to the element's own
+   *  global `entryGap` when unset, same spacing value 'list' layout always
+   *  used before this field could be set per-section. */
+  rowGap?: number;
+  /** Gap between entries/cards/columns on the SAME row/line, in px — every
+   *  layout. Falls back to `rowGap` when unset (a single "gap" control
+   *  covering both directions is the common case; row/column only need to
+   *  differ for a deliberately denser/looser axis). No visible effect on
+   *  'list' (single column, nothing sits beside anything). */
+  columnGap?: number;
+  /** Extra outer spacing around EACH entry's own wrapper, in px, on top of
+   *  rowGap/columnGap's between-entry spacing — every layout. Unset adds
+   *  none, same as before this field existed. */
+  margin?: number;
+  /** Padding inside each entry's own wrapper, in px — every layout. Grid
+   *  defaults to 12 when unset (its original look); every other layout
+   *  defaults to none (no visible chrome) unless explicitly set, so an
+   *  existing list/columns/logoRow section's look never changes on its
+   *  own. */
+  cardPadding?: number;
+  /** Each entry's own wrapper background/border/corner radius — every
+   *  layout, not just grid. Grid defaults to a plain subtle panel (semi-
+   *  transparent white tint/border) when none of these are set, preserving
+   *  its original look; every other layout defaults to fully invisible
+   *  chrome (the original list/columns/logoRow look) unless an operator
+   *  explicitly sets one of these, fully overridable either way since a
+   *  credits roll's own background varies a lot (transparent key-output, a
+   *  solid color, a photo backdrop...). */
+  cardBg?: string;
+  cardBorderColor?: string;
+  /** The border/bracket line's own thickness, in px. Default 1 for a plain
+   *  border, 2 for brackets (cardStyle below). */
+  cardBorderWidth?: number;
+  cardRadius?: number;
+  /** Grid layout only — 'border' (default, unchanged) draws the existing
+   *  full rectangle outline. 'brackets' instead draws 4 small L-shaped
+   *  corner marks only (a HUD-frame look), colored via `cardBorderColor`
+   *  — no full border/background change to the rest of the card. */
+  cardStyle?: 'border' | 'brackets';
+  /** Grid + cardStyle:'brackets' only — each corner mark's own size, px.
+   *  Default 14. */
+  cardBracketSize?: number;
+  /** Caps a logo entry's own rendered size for just THIS section, overriding
+   *  the credits element's own global `config.logoHeight` (see CreditsEntry's
+   *  own `logoUrl` doc comment) for entries in this section only. Unlike the
+   *  global field (a FIXED height every logo renders at, scaling up a small
+   *  source if needed), setting either of these switches this section's
+   *  logos to true max-bound scaling instead (object-fit: contain within
+   *  logoMaxWidth × logoMaxHeight, never upscaled past their own natural
+   *  size) — meant for a 'logoRow' festival-laurel strip where badges often
+   *  arrive at very different native resolutions and shouldn't all be
+   *  force-stretched to one fixed height. Unset (either) keeps the existing
+   *  global fixed-height behavior for this section, unchanged. */
+  logoMaxWidth?: number;
+  logoMaxHeight?: number;
+  /** See CreditsQuote's own doc comment. */
+  quote?: CreditsQuote;
 }
 
 /** One "if this value..." rule — see TemplateElement's own doc comment on
@@ -1803,6 +1910,13 @@ export const WIDGET_DEFAULTS: Record<WidgetType, { w: number; h: number; config:
     w: 130, h: 80,
     config: { inputKey: '', showTitle: true, showType: true },
   },
+  'preview-monitor': {
+    w: 240, h: 135,
+    // source: 'program' | 'preview' | 'input' — 'input' pins to one
+    // specific inputKey regardless of what's live, the other two always
+    // follow whatever vMix currently has in that channel.
+    config: { source: 'program', inputKey: '', refreshMs: 1000, showLabel: true },
+  },
   transitions: {
     w: 300, h: 60,
     config: { buttons: ['cut', 'fade', 'auto'] },
@@ -2108,6 +2222,7 @@ export const WIDGET_TYPE_LABELS: Record<WidgetType, string> = {
   'player-highlight': 'Player Highlight (MVP)',
   'group-standings': 'Group Standings (Live)',
   'cg-template': 'Custom Template',
+  'preview-monitor': 'Preview Monitor',
 };
 
 /** A TemplateElement's own kind → display label — shared by

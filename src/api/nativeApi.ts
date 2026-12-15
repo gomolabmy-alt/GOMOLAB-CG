@@ -20,7 +20,6 @@ export const nativeApi = {
   toggleInteractive: () => invoke<boolean>('toggle_interactive'),
   toggleReadonly: () => invoke<boolean>('toggle_readonly'),
   setSleepBlock: (block: boolean) => invoke<void>('set_sleep_block', { block }),
-  openImageDialog: () => invoke<string | null>('open_image_dialog'),
   saveImage: (srcPath: string) => invoke<{ name: string; url: string }>('save_image', { srcPath }),
   listImages: () => invoke<{ name: string; url: string }[]>('list_images'),
   deleteImage: (name: string) => invoke<void>('delete_image', { name }),

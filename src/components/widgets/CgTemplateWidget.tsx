@@ -22,6 +22,7 @@ import { useMatchScheduleData, paginateMatches, matchSchedulePageCount, resolveR
 import { useStandingsData, paginateStandings, standingsPageCount, resolveStandingsRowTemplateId, buildStandingsRowOverrides } from '../../lib/standingsRow';
 import { useBracketData, resolveBracketRowTemplateId, buildBracketRowOverrides } from '../../lib/bracketRow';
 import { resolveBackground, resolveSvgFill, resolveTextColorStyle } from '../../lib/cgGradient';
+import { resolveElementBox } from '../../lib/templateGeometry';
 import { useAutoFitFontSize } from '../../lib/useAutoFitFontSize';
 import { useTickerScroll } from '../../lib/useTickerScroll';
 import { ensureGoogleFontLoaded, fontFamilyCss } from '../../lib/cgFonts';
@@ -377,29 +378,44 @@ export function CgTemplateWidget({ config, w, h, playPhase, continueSignal, loop
           else advanceToStepOrLoop();
         });
         if (isLateJoin) {
-          // Jump straight to the settled post-"in" look instead of visibly
-          // replaying the whole entrance from scratch — this is the "Send to
-          // Display/NDI program feed always restarts" fix: a client that
-          // opens well after Play was actually pressed has no business
-          // showing the intro again. `progress(1)` (not `pause(duration)`)
-          // deliberately still fires the SAME onComplete above, so whatever
-          // happens after "in" (advance to Steps/Loop, or wait for manual
-          // advance) is the exact same logic a real, on-time finish would
-          // have run — just reached instantly.
-          //
-          // "Continue in feed" — real elapsed time past the end of "in"
-          // (wall-clock, from playStartedAt) is what advanceToStepOrLoop
-          // above uses to resume Steps/Loop at the matching position
-          // instead of always Step 1 / the top of Loop — the limitation
-          // this fix used to leave open. An approximation, not exact:
-          // assumes the show actually progressed automatically the whole
-          // way (any 'manual' advanceMode step genuinely waiting on an
-          // operator's "Next Stage" click would make the real position
-          // unknowable without the host also broadcasting it, same "out of
-          // scope" reasoning as before) — but for the common all-automatic
-          // case this is now a real resume, not a restart.
-          lateJoinSeekSecondsRef.current = Math.max(0, (mountedAtRef.current - playStartedAt!) / 1000 - inTl.duration());
-          inTl.progress(1);
+          const elapsedSeconds = (mountedAtRef.current - playStartedAt!) / 1000;
+          if (elapsedSeconds < inTl.duration()) {
+            // Genuinely still mid-"in" wherever playStartedAt actually fired
+            // (Program, another output client) — resume playing from that
+            // exact elapsed position instead of jumping to its settled end,
+            // so this late joiner's "in" visibly continues in lockstep with
+            // whatever's already showing elsewhere, rather than looking
+            // "done" while the real thing is still animating. Plays forward
+            // from here same as any normal play — the existing onComplete
+            // above fires naturally once it actually finishes, same timing
+            // a client that had been open the whole time would see.
+            inTl.play(elapsedSeconds);
+          } else {
+            // Past "in" 's own duration — jump straight to the settled
+            // post-"in" look instead of visibly replaying the whole
+            // entrance from scratch — this is the "Send to Display/NDI
+            // program feed always restarts" fix: a client that opens well
+            // after Play was actually pressed has no business showing the
+            // intro again. `progress(1)` (not `pause(duration)`) deliberately
+            // still fires the SAME onComplete above, so whatever happens
+            // after "in" (advance to Steps/Loop, or wait for manual advance)
+            // is the exact same logic a real, on-time finish would have
+            // run — just reached instantly.
+            //
+            // "Continue in feed" — real elapsed time past the end of "in"
+            // (wall-clock, from playStartedAt) is what advanceToStepOrLoop
+            // above uses to resume Steps/Loop at the matching position
+            // instead of always Step 1 / the top of Loop — the limitation
+            // this fix used to leave open. An approximation, not exact:
+            // assumes the show actually progressed automatically the whole
+            // way (any 'manual' advanceMode step genuinely waiting on an
+            // operator's "Next Stage" click would make the real position
+            // unknowable without the host also broadcasting it, same "out of
+            // scope" reasoning as before) — but for the common all-automatic
+            // case this is now a real resume, not a restart.
+            lateJoinSeekSecondsRef.current = Math.max(0, elapsedSeconds - inTl.duration());
+            inTl.progress(1);
+          }
         } else {
           inTl.restart();
         }
@@ -721,6 +737,8 @@ export function CgTemplateWidget({ config, w, h, playPhase, continueSignal, loop
         <TemplateElementView
           key={el.id}
           el={el}
+          containerW={w}
+          containerH={h}
           allElements={elements}
           pages={allPages}
           registerRefById={(id, node) => { elRefs.current[id] = node; }}
@@ -737,8 +755,15 @@ export function CgTemplateWidget({ config, w, h, playPhase, continueSignal, loop
   );
 }
 
-function TemplateElementView({ el, allElements, pages, registerRefById, registerEffectWrapperById, continueSignal, ancestorTemplateIds, instanceId, getFlagWaveRefs, getWaveWarpRefs, playStartedAt }: {
+function TemplateElementView({ el: rawEl, allElements, pages, registerRefById, registerEffectWrapperById, continueSignal, ancestorTemplateIds, instanceId, getFlagWaveRefs, getWaveWarpRefs, playStartedAt, containerW, containerH }: {
   el: TemplateElement;
+  /** This element's own CONTAINER size (the template's own pixel canvas
+   *  for a root element, or the PARENT element's own resolved w/h for a
+   *  nested child — same convention CgTemplateDesigner.tsx's own
+   *  `parentEl?.w ?? widget.w` already uses) — only ever consulted via
+   *  resolveElementBox below, to resolve `fullWidth`/`fullHeight`. */
+  containerW: number;
+  containerH: number;
   allElements: TemplateElement[];
   pages: ReturnType<typeof useCanvasStore.getState>['pages'];
   /** This CgTemplateWidget mount's own useId() — see its doc comment. Only
@@ -793,6 +818,8 @@ function TemplateElementView({ el, allElements, pages, registerRefById, register
   // this element's `kind` never changes across this component instance's
   // own lifetime, so this is never a CONDITIONAL early return from render
   // to render, just a fixed one for every render of a 'sound' element.
+  const el = { ...rawEl, ...resolveElementBox(rawEl, containerW, containerH) };
+
   if (el.kind === 'sound') return null;
 
   // A child renders NESTED inside its parent's own DOM node (below), so its
@@ -823,7 +850,7 @@ function TemplateElementView({ el, allElements, pages, registerRefById, register
   const seqLayerBRef = useRef<HTMLDivElement | null>(null);
 
   const renderChildren = () => children.map((c) => (
-    <TemplateElementView key={c.id} el={c} allElements={allElements} pages={pages} registerRefById={registerRefById} registerEffectWrapperById={registerEffectWrapperById} continueSignal={continueSignal} ancestorTemplateIds={ancestorTemplateIds} instanceId={instanceId} getFlagWaveRefs={getFlagWaveRefs} getWaveWarpRefs={getWaveWarpRefs} playStartedAt={playStartedAt} />
+    <TemplateElementView key={c.id} el={c} containerW={el.w} containerH={el.h} allElements={allElements} pages={pages} registerRefById={registerRefById} registerEffectWrapperById={registerEffectWrapperById} continueSignal={continueSignal} ancestorTemplateIds={ancestorTemplateIds} instanceId={instanceId} getFlagWaveRefs={getFlagWaveRefs} getWaveWarpRefs={getWaveWarpRefs} playStartedAt={playStartedAt} />
   ));
 
   // Called unconditionally regardless of kind (React's rules of hooks) —

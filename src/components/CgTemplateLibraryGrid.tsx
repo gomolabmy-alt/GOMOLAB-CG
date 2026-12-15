@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { Plus, Pencil, Copy, Trash2, Eye, Archive } from 'lucide-react';
 import { useCanvasStore } from '../stores/canvasStore';
 import { useAppSettings } from '../stores/appSettingsStore';
-import { useCgPlayoutStore, LIBRARY_PREVIEW_LAYER } from '../stores/cgPlayoutStore';
+import { useCgPlayoutStore, LIBRARY_PREVIEW_LAYER, type CgLayer } from '../stores/cgPlayoutStore';
 import type { CanvasWidget, TemplateElement } from '../types/canvas';
 import { CgTemplateWidget } from './widgets/CgTemplateWidget';
 import { CgTemplateDesigner } from './CgTemplateDesigner';
@@ -25,7 +25,8 @@ const isTauriApp = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in win
 export function CgTemplateLibraryGrid() {
   const { libraryPages, addLibraryWidget, deleteLibraryWidget, duplicateLibraryWidget, updateLibraryWidget, updateLibraryWidgetConfig } = useCanvasStore();
   const { cgMonitorChannel } = useAppSettings();
-  const previewEntry = useCgPlayoutStore((s) => s.layers[`${cgMonitorChannel}-${LIBRARY_PREVIEW_LAYER}`]);
+  const layers = useCgPlayoutStore((s) => s.layers);
+  const previewEntry = layers[`${cgMonitorChannel}-${LIBRARY_PREVIEW_LAYER}`];
   const [editingId, setEditingId] = useState<string | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [consolidating, setConsolidating] = useState(false);
@@ -110,18 +111,27 @@ export function CgTemplateLibraryGrid() {
         </div>
       )}
       <div className="cgtl-grid">
-        {widgets.map((w) => (
-          <TemplateTile
-            key={w.id}
-            widget={w}
-            active={previewEntry?.status === 'loaded' && previewEntry.widgetId === w.id}
-            onPreview={() => previewTile(w.id)}
-            onEdit={() => setEditingId(w.id)}
-            onRename={(name) => updateLibraryWidget(w.id, { label: name })}
-            onDuplicate={() => duplicateLibraryWidget(w.id)}
-            onDelete={() => setConfirmDeleteId(w.id)}
-          />
-        ))}
+        {widgets.map((w) => {
+          // Same template may already be live on a real CG Playout layer
+          // (any channel) — if so, the tile mirrors THAT exactly (real
+          // patched-in data, same animation timing) instead of the
+          // template's own raw/unpatched design, same reasoning as
+          // CgMonitorBar.tsx's PREVIEW box joining a live match.
+          const liveLayer = Object.values(layers).find((l) => l.widgetId === w.id && l.status === 'playing' && !l.preloading);
+          return (
+            <TemplateTile
+              key={w.id}
+              widget={w}
+              liveLayer={liveLayer}
+              active={previewEntry?.status === 'loaded' && previewEntry.widgetId === w.id}
+              onPreview={() => previewTile(w.id)}
+              onEdit={() => setEditingId(w.id)}
+              onRename={(name) => updateLibraryWidget(w.id, { label: name })}
+              onDuplicate={() => duplicateLibraryWidget(w.id)}
+              onDelete={() => setConfirmDeleteId(w.id)}
+            />
+          );
+        })}
 
         <button className="cgtl-tile cgtl-tile--add" onClick={addTemplate} title="New custom template">
           <Plus size={22} strokeWidth={1.75} />
@@ -151,8 +161,12 @@ export function CgTemplateLibraryGrid() {
   );
 }
 
-function TemplateTile({ widget, active, onPreview, onEdit, onRename, onDuplicate, onDelete }: {
+function TemplateTile({ widget, liveLayer, active, onPreview, onEdit, onRename, onDuplicate, onDelete }: {
   widget: CanvasWidget;
+  /** Set when this exact template is ALSO playing live on a real CG Playout
+   *  layer right now — see the doc comment at this component's own call
+   *  site for why the tile then mirrors it instead of the raw template. */
+  liveLayer?: CgLayer;
   active: boolean;
   onPreview: () => void;
   onEdit: () => void;
@@ -176,7 +190,24 @@ function TemplateTile({ widget, active, onPreview, onEdit, onRename, onDuplicate
     <div className={`cgtl-tile${active ? ' cgtl-tile--active' : ''}`} onClick={onPreview} title="Cue in the CG Monitor's PREVIEW box">
       <div className="cgtl-tile-preview">
         <div style={{ width: widget.w, height: widget.h, transform: `scale(${scale})` }}>
-          <CgTemplateWidget config={widget.config} w={widget.w} h={widget.h} />
+          <CgTemplateWidget
+            // Forces a clean remount the instant this tile starts (or stops)
+            // joining a live layer — same reasoning as CgMonitorBar.tsx's
+            // PREVIEW box's own remountKey: without it, this tile's
+            // CgTemplateWidget instance never remounts on its own (its
+            // parent TemplateTile's key is just the widget id, which never
+            // changes), so its internal late-join refs could still be
+            // "used up" from an earlier render, before this specific live
+            // session ever started.
+            key={liveLayer ? `live-${liveLayer.playStartedAt}` : 'local'}
+            config={liveLayer ? { ...widget.config, ...liveLayer.dataPatch } : widget.config}
+            w={widget.w} h={widget.h}
+            playPhase={liveLayer ? 'in' : undefined}
+            continueSignal={liveLayer?.continueSignal}
+            loopSignal={liveLayer?.loopSignal}
+            playSignal={liveLayer?.playSignal}
+            playStartedAt={liveLayer?.playStartedAt}
+          />
         </div>
       </div>
       {renaming ? (

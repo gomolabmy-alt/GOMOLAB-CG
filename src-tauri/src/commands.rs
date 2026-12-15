@@ -683,17 +683,6 @@ fn spawn_sleep_blocker() -> Option<std::process::Child> {
 
 // ── Image management ─────────────────────────────────────────────────────────
 
-#[tauri::command]
-pub async fn open_image_dialog(window: tauri::Window) -> Result<Option<String>, String> {
-    let file = rfd::AsyncFileDialog::new()
-        .set_parent(&window)
-        .set_title("Select Logo Image")
-        .add_filter("Images", &["png", "jpg", "jpeg", "gif", "webp", "svg"])
-        .pick_file()
-        .await;
-    Ok(file.map(|f| f.path().to_string_lossy().to_string()))
-}
-
 #[derive(Serialize)]
 pub struct SequenceFrameFile {
     pub name: String,
@@ -703,7 +692,7 @@ pub struct SequenceFrameFile {
 
 // Multi-file picker for the CG template designer's image-sequence import
 // (see CgTemplateDesigner.tsx) — PNG or TGA frames. Returns raw bytes
-// (base64) rather than a saved path/URL like open_image_dialog/save_image,
+// (base64) rather than a saved path/URL like save_image,
 // because a TGA frame needs browser-side decoding (see lib/tgaDecoder.ts)
 // before it can become something the app can actually display; the decoded
 // PNG is saved afterward via the existing save_sequence command (bundled
@@ -805,7 +794,7 @@ pub async fn save_text_file_dialog(default_name: String, content: String, window
 
 // Native "Open" dialog for the CG Template Designer's Import button (see
 // CgTemplateDesigner.tsx) — the read counterpart to save_text_file_dialog
-// above, mirroring open_image_dialog's dialog setup but returning file
+// above, mirroring pick_sequence_frames' dialog setup but returning file
 // *contents* (this is always small JSON, never worth a second round-trip
 // through a saved path). Returns None (not an error) when the operator
 // cancels the dialog.

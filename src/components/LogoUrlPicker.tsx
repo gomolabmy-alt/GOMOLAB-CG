@@ -1,4 +1,4 @@
-import { useState, useRef, useEffect, useLayoutEffect, useMemo } from 'react';
+import { useState, useRef, useEffect, useMemo } from 'react';
 import { createPortal } from 'react-dom';
 import { Square, Trash2, Pin, Image as ImageIcon, X, ChevronDown, ChevronLeft, ChevronRight, LayoutGrid, List, RotateCcw, Upload } from 'lucide-react';
 import { useTeamDbStore } from '../stores/teamDbStore';
@@ -112,12 +112,9 @@ export function LogoUrlPicker({ value, onChange, placeholder, compact, thumbCont
   const [browseAll, setBrowseAll] = useState(false);
   const [libraryScope, setLibraryScope] = useState<'mine' | 'all'>('mine');
   const [viewMode, setViewMode] = useState<'grid' | 'list'>('grid');
-  const [libPos, setLibPos] = useState<{ left: number; bottom: number } | null>(null);
   const [images, setImages] = useState<ImageInfo[]>([]);
   const [loading, setLoading] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
-  const popupRef = useRef<HTMLDivElement>(null);
-  const anchorRef = useRef<HTMLDivElement>(null);
   const { teams: dbTeams } = useTeamDbStore();
 
   // This tournament's own team logos — de-duplicated by URL — shown first so
@@ -154,71 +151,18 @@ export function LogoUrlPicker({ value, onChange, placeholder, compact, thumbCont
     loadImages();
   }, [showLibrary]);
 
-  useEffect(() => {
-    if (!showLibrary) return;
-    const handler = (e: MouseEvent) => {
-      // ConfirmModal portals to document.body on its own, outside popupRef's
-      // subtree — without this check, a mousedown on its Confirm/Cancel
-      // button would read as "outside click", closing the library (and
-      // unmounting the modal with it) before the button's own click fires.
-      if (confirmDeleteImg || confirmClearLibrary) return;
-      if (popupRef.current && !popupRef.current.contains(e.target as Node) &&
-          anchorRef.current && !anchorRef.current.contains(e.target as Node)) {
-        setShowLibrary(false);
-      }
-    };
-    document.addEventListener('mousedown', handler);
-    return () => document.removeEventListener('mousedown', handler);
-  }, [showLibrary, confirmDeleteImg, confirmClearLibrary]);
-
-  // Keeps the popup fully inside THIS window's own viewport — toggleLibrary
-  // below only knows the ANCHOR's position, not the popup's own eventual
-  // size (it doesn't exist yet at that point), so an anchor sitting near an
-  // edge (a narrow sidebar, a table row near the top of the window, a
-  // dialog docked to one side) could otherwise open a popup that overflows
-  // past that edge — clipped and partly unreachable, reading as it "leaking
-  // outside the app" rather than a normal in-app dropdown.
-  //
-  // Applied IMPERATIVELY straight onto the DOM node — never through
-  // setLibPos/React state. An earlier version measured with
-  // getBoundingClientRect() and fed the clamped result back into setState,
-  // which re-renders, which re-measures, which (if the measurement isn't
-  // bit-for-bit stable across passes — sub-pixel drift, a scrollbar's own
-  // width toggling in and out as the grid reflows, anything) calls setState
-  // again, forever: a real "Maximum update depth exceeded" crash (React
-  // error #185) on open, not just a hypothetical risk. Writing to
-  // `node.style` directly cannot feed back into React's render cycle at
-  // all, so no measurement instability of any kind can turn this into a
-  // render loop — worst case it just re-applies the same correction on an
-  // extra pass, which is harmless. React's own re-render still resets
-  // left/bottom back to libPos's raw (unclamped) values every time via the
-  // plain style object below (that's what keeps this effect's own
-  // dependencies meaningful — each run starts from the same authored
-  // position, not last run's already-corrected one), and this effect
-  // reapplies the clamp on top immediately after, before paint
-  // (useLayoutEffect, not useEffect) — so there's never a visible jump.
-  useLayoutEffect(() => {
-    if (!showLibrary || !libPos || !popupRef.current) return;
-    const margin = 8;
-    const node = popupRef.current;
-    const rect = node.getBoundingClientRect();
-    const maxLeft = window.innerWidth - rect.width - margin;
-    const maxBottom = window.innerHeight - rect.height - margin;
-    const left = Math.max(margin, Math.min(libPos.left, Math.max(margin, maxLeft)));
-    const bottom = Math.max(margin, Math.min(libPos.bottom, Math.max(margin, maxBottom)));
-    node.style.left = `${left}px`;
-    node.style.bottom = `${bottom}px`;
-  }, [showLibrary, libPos, images.length, loading, showScoped, visibleImages.length]);
-
-  // Opens via a portal into document.body, positioned above the anchor with
-  // fixed coordinates: widgets and table rows commonly have overflow:hidden
-  // (for rounded corners / clipping), which would silently clip an
-  // absolutely-positioned popup nested inside them.
+  // Opens as a centered modal (dimmed backdrop, see the `library` JSX below)
+  // rather than anchored next to whatever thumbnail/button was clicked — an
+  // anchor-relative popup near the edge of a narrow sidebar/table row ended
+  // up overlapping OTHER panel content behind it with nothing visually
+  // separating the two, which read as "floating outside the app" even
+  // though it was always a real in-app portal. Centering it (same
+  // `.modal-overlay` pattern ConfirmModal below already uses) makes it
+  // unambiguously a dialog that belongs to this app, wherever the window
+  // itself sits on screen.
   const toggleLibrary = (e: React.MouseEvent) => {
     e.stopPropagation();
-    if (!showLibrary && anchorRef.current) {
-      const r = anchorRef.current.getBoundingClientRect();
-      setLibPos({ left: r.left, bottom: window.innerHeight - r.top + 6 });
+    if (!showLibrary) {
       setBrowseAll(false);
       setLibraryScope('mine');
     }
@@ -243,13 +187,24 @@ export function LogoUrlPicker({ value, onChange, placeholder, compact, thumbCont
     }
   }
 
-  // In Tauri: use native file dialog → save_image command (file input path is not available)
+  // Tauri: the official dialog plugin — NOT a hand-rolled rfd call (that's
+  // what open_image_dialog used to be). This plugin's own desktop.rs
+  // dispatches the dialog through run_on_main_thread internally, which is
+  // what actually makes macOS's set_parent attach it as a sheet ON this
+  // app's own window. A plain `async fn` Tauri command building+awaiting an
+  // rfd::AsyncFileDialog directly runs on Tauri's async executor, not
+  // necessarily the main thread — set_parent silently no-ops there, so
+  // macOS shows the panel as its own unattached floating window instead
+  // (tauri-apps/tauri#3312) — this is what "pops up outside the app" was.
+  // Browser/remote preview has no native window to attach to in the first
+  // place, so it keeps using the plain hidden <input type="file"> below.
   async function handleUploadClick() {
     if (isTauriApp) {
       try {
+        const { open } = await import('@tauri-apps/plugin-dialog');
         const { invoke } = await import('@tauri-apps/api/core');
-        const path = await invoke<string | null>('open_image_dialog');
-        if (path) {
+        const path = await open({ multiple: false, filters: [{ name: 'Images', extensions: ['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg'] }] });
+        if (typeof path === 'string') {
           const result = await invoke<{ name: string; url: string }>('save_image', { srcPath: path, tournamentId });
           onChange(result.url);
         }
@@ -332,15 +287,21 @@ export function LogoUrlPicker({ value, onChange, placeholder, compact, thumbCont
     } catch { /* ignore */ }
   }
 
-  const library = libPos && (
-    <>
+  const library = (
     <div
-      ref={popupRef}
+      className="logo-library-overlay"
+      // Backdrop click closes the picker — same convention as ConfirmModal's
+      // own .modal-overlay. Guarded against the moment a nested
+      // ConfirmModal's OWN backdrop click is still bubbling through (React
+      // portals bubble through the owning React tree, not the DOM tree, so
+      // a click on confirmDeleteImg/confirmClearLibrary's backdrop would
+      // otherwise also read as "outside" here and close the library out
+      // from under its own confirmation dialog).
+      onClick={() => { if (!confirmDeleteImg && !confirmClearLibrary) setShowLibrary(false); }}
+    >
+    <div
       className="logo-library"
       onClick={e => e.stopPropagation()}
-      style={{ position: 'fixed', left: libPos.left, bottom: libPos.bottom, zIndex: 10000,
-        minWidth: 220, maxHeight: 280, overflowY: 'auto',
-        boxShadow: '0 -4px 16px rgba(0,0,0,.5)' }}
     >
       <div className="logo-library-header">
         <span className="logo-library-title">{showScoped ? 'Team Logos' : 'Server Images'}</span>
@@ -440,14 +401,14 @@ export function LogoUrlPicker({ value, onChange, placeholder, compact, thumbCont
         onCancel={() => setConfirmClearLibrary(false)}
       />
     )}
-    </>
+    </div>
   );
 
   if (compact) {
     const w = thumbSize?.w ?? 48;
     const h = thumbSize?.h ?? 36;
     return (
-      <div ref={anchorRef} style={{ position: 'relative', display: 'inline-flex', gap: 4, alignItems: 'center' }}>
+      <div style={{ position: 'relative', display: 'inline-flex', gap: 4, alignItems: 'center' }}>
         <div
           className="tm-team-logo-thumb-wrap"
           onClick={disabled ? undefined : toggleLibrary}
@@ -466,13 +427,13 @@ export function LogoUrlPicker({ value, onChange, placeholder, compact, thumbCont
           <button className="tm-team-logo-clear" title="Remove logo" onClick={() => onChange('')}><X size={11} /></button>
         )}
         <input ref={fileInputRef} type="file" accept="image/*" style={{ display: 'none' }} onChange={handleFileChange} />
-        {showLibrary && library && createPortal(library, document.body)}
+        {showLibrary && createPortal(library, document.body)}
       </div>
     );
   }
 
   return (
-    <div ref={anchorRef} style={{ position: 'relative' }}>
+    <div style={{ position: 'relative' }}>
       <div className="logo-url-row">
         {value && (
           <img src={resolveImageUrl(value)} alt="" style={{ width: 32, height: 24, objectFit: 'contain', borderRadius: 3,
@@ -492,7 +453,7 @@ export function LogoUrlPicker({ value, onChange, placeholder, compact, thumbCont
         )}
       </div>
       <input ref={fileInputRef} type="file" accept="image/*" style={{ display: 'none' }} onChange={handleFileChange} />
-      {showLibrary && library && createPortal(library, document.body)}
+      {showLibrary && createPortal(library, document.body)}
     </div>
   );
 }
